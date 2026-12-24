@@ -1,0 +1,116 @@
+.ref-page .ref-intro {
+  margin-block: 22px 14px;
+}
+.ref-page .ref-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.ref-page .ref-filters {
+  margin-bottom: 16px;
+}
+.ref-page .an-select {
+  min-width: 0;
+}
+.ref-page button.ref-stat {
+  border: 1px solid var(--an-border);
+  text-align: left;
+}
+.ref-page button.ref-stat:hover,
+.ref-page button.ref-stat[aria-pressed='true'] {
+  border-color: var(--an-accent);
+  box-shadow: inset 0 0 0 1px var(--an-accent);
+}
+.ref-page .ref-stat b {
+  font-size: 17px;
+}
+.ref-page .ref-label {
+  display: block;
+  font-size: 13px;
+  color: var(--an-quiet);
+  margin-top: 12px;
+}
+.ref-page .ref-label i {
+  display: inline-block;
+  margin-right: 7px;
+  background: var(--an-accent);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.ref-page .ref-figure:nth-child(2) i {
+  background: #596da3;
+}
+.ref-page .ref-trend path:nth-child(2) {
+  color: #596da3;
+}
+.ref-page .ref-trend .picked + .picked {
+  background: #596da3;
+}
+.ref-page .ref-trend {
+  margin-left: 44px;
+}
+.ref-page .an-value {
+  margin-top: 6px;
+}
+.ref-page .an-value strong {
+  font-size: clamp(25px, 4.25cqw, 36px);
+}
+.ref-page .ref-details {
+  margin-top: 18px;
+}
+.ref-page .ref-details table {
+  margin-top: 12px;
+}
+.ref-page td small {
+  display: block;
+  font-size: 12px;
+  color: var(--an-quiet);
+}
+.ref-page .an-note a {
+  white-space: normal;
+}
+@container analysis (max-width:555px) {
+  .ref-page .ref-pair {
+    gap: 9px;
+  }
+  .ref-page button.ref-stat {
+    padding: 12px;
+  }
+  .ref-page .ref-label {
+    font-size: 12px;
+  }
+  .ref-page .ref-stat .an-row {
+    gap: 3px;
+  }
+  .ref-page .ref-stat b {
+    font-size: 15px;
+  }
+  .ref-page .ref-stat .an-tag {
+    padding: 4px;
+  }
+  .ref-page .an-value {
+    font-size: 12px;
+  }
+  .ref-page .an-value strong {
+    width: 100%;
+    font-size: 23px;
+  }
+  .ref-page .ref-trend {
+    margin-inline: 35px 11px;
+  }
+  .ref-page .an-tick {
+    font-size: 10px;
+  }
+}
+.ref-bar {
+  display: block;
+  height: 3px;
+  margin-top: 4px;
+  background: #e6eeec;
+}
+.ref-bar i {
+  display: block;
+  height: 100%;
+  background: var(--an-accent);
+}

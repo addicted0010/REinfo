@@ -1,0 +1,227 @@
+import { newCondoPage, newCondoUrl } from './new-condo.ts'
+import { newHousePage, newHouseUrl } from './new-house.ts'
+import { join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { statfsSync, statSync } from 'node:fs'
+import sharp from 'sharp'
+import { Store } from './store.ts'
+import { defaultDataDir, storage } from './storage.ts'
+import { PublicReader, archive, expire, tokyoDay } from './fetch-public.ts'
+import { suumoPage, suumoUrl } from './suumo.ts'
+import { collectRent } from './rental-source.ts'
+import { collectSale, collectTowerRent, towerAsOf } from './sale-source.ts'
+import { imageBatchSize, type Batch } from './collection-schema.ts'
+const dir = process.env.REINFO_DATA_DIR || defaultDataDir
+const wards = ['shinagawa', 'minato'] as const
+const kinds = ['rent', 'sale'] as const
+const maxPages = 250
+const errorText = (error: unknown) => (error instanceof Error ? error.message : 'unavailable')
+export async function compress(bytes: Buffer, plan: boolean) {
+  const picture = sharp(bytes, { limitInputPixels: 25_000_000, failOn: 'error' })
+  const m = await picture.metadata()
+  if (!['jpeg', 'webp', 'png'].includes(m.format) || m.width < 60 || m.height < 45)
+    throw Error('invalid image')
+  return picture
+    .rotate()
+    .resize({
+      width: plan ? 1600 : 1200,
+      height: plan ? 1600 : 1200,
+      fit: 'inside',
+      withoutEnlargement: true,
+    })
+    .webp({ quality: plan ? 90 : 78 })
+    .toBuffer()
+}
+
+export async function run(root = dir) {
+  const guard = storage(root)
+  const store = new Store(root, resolve(import.meta.dirname, '../data'))
+  const day = tokyoDay()
+  if (!store.claim('daily')) {
+    store.close()
+    return
+  }
+  const reader = new PublicReader(store)
+  const check = () => {
+    guard.check()
+    if (day !== tokyoDay()) throw Error('Tokyo calendar day changed')
+    const space = statfsSync(root)
+    if (space.bsize * space.bavail < 10e9) throw Error('insufficient SSD headroom')
+  }
+  const log = (...v: unknown[]) => console.log(new Date().toISOString(), ...v)
+  const fail = (b: Batch, e: unknown) => {
+    log(b.source, b.ward, b.kind, b.page, errorText(e))
+    store.noteError(b, errorText(e))
+  }
+  const scope = (source: string, ward: string, kind: string): Batch => ({
+    day,
+    source,
+    ward,
+    kind,
+    page: 1,
+    total: 1,
+  })
+  async function towers() {
+    for (const ward of wards)
+      for (const kind of kinds) {
+        const b = scope('TOWERS.SELECT', ward, kind)
+        if (store.done(b)) continue
+        try {
+          check()
+          const rows = await (kind === 'sale' ? collectSale : collectTowerRent)(
+            async (url) => {
+              const text = await reader.text(url)
+              check()
+              b.asOf = towerAsOf(text)
+              archive(root, b, text)
+              return text
+            },
+            day,
+            ward,
+          )
+          log(b.source, ward, kind, store.capture(b, rows))
+        } catch (e) {
+          fail(b, e)
+        }
+      }
+  }
+  async function rehouse() {
+    for (const ward of wards) {
+      const b = scope('三井のリハウス', ward, 'rent')
+      if (store.done(b)) continue
+      try {
+        check()
+        const rows = await collectRent((url) => reader.text(url), day, ward)
+        check()
+        log(b.source, ward, b.kind, store.capture(b, rows))
+      } catch (e) {
+        fail(b, e)
+      }
+    }
+  }
+  async function suumo() {
+    const scopes = wards.flatMap((ward) =>
+      (['condo', 'house', ...kinds] as const).map((kind) => ({
+        ward,
+        kind,
+        b: scope('SUUMO', ward, kind),
+        stop: false,
+      })),
+    )
+    // Round-robin so a slow or incomplete search doesn't starve the other wards.
+    for (let page = 1; page <= maxPages; page++) {
+      for (const s of scopes) {
+        if (s.stop || page > s.b.total) continue
+        const b = s.b
+        b.page = page
+        const done = store.done(b)
+        if (done) {
+          b.total = done
+          continue
+        }
+        try {
+          check()
+          const url =
+            s.kind === 'condo'
+              ? newCondoUrl(s.ward, page)
+              : s.kind === 'house'
+                ? newHouseUrl(s.ward, page)
+                : suumoUrl(s.ward, s.kind, page)
+          const html = await reader.text(url)
+          check()
+          const snapshot = (result: { total: number; skipped: number }) => {
+            b.total = result.total
+            b.skipped = result.skipped
+            archive(root, b, html)
+          }
+          if (s.kind === 'condo' || s.kind === 'house') {
+            const result = (s.kind === 'condo' ? newCondoPage : newHousePage)(html, s.ward, page)
+            snapshot(result)
+            log(b.source, s.ward, s.kind, page, b.total, store.captureNew(b, result.rows))
+          } else {
+            const result = suumoPage(html, s.ward, s.kind, day, page)
+            snapshot(result)
+            log(b.source, s.ward, s.kind, page, b.total, store.capture(b, result.rows))
+          }
+          if (page >= maxPages && b.total > page) fail(b, Error('daily page limit'))
+        } catch (e) {
+          s.stop = true
+          fail(b, e)
+        }
+      }
+      if (scopes.every((s) => s.stop || page >= s.b.total)) break
+    }
+  }
+  let browsing = true
+  async function photos() {
+    const b = scope('SUUMO', 'all', 'media')
+    const host = 'img01.suumo.com'
+    let consecutive = 0
+    for (;;) {
+      const batchSize = imageBatchSize(store.tried(day))
+      if (!batchSize || day !== tokyoDay()) return
+      if (store.paused(host)) return
+      check()
+      if (statSync(guard.file).size > 300e9) {
+        fail(b, Error('300 GB media budget'))
+        return
+      }
+      const next = store.imageWork(day, batchSize)
+      if (!next.length) {
+        if (!browsing) return
+        // Later pages can add jobs even after the first batch drains.
+        await delay(30_000)
+        continue
+      }
+      const urls = new Set()
+      for (const job of next) {
+        if (urls.has(job.url)) continue
+        urls.add(job.url)
+        if (tokyoDay() !== day) return
+        check()
+        try {
+          const bytes = await reader.read(job.url, true)
+          const webp = await compress(bytes, job.kind === 'plan')
+          if (tokyoDay() !== day) return
+          check()
+          store.saveImage(job, day, webp)
+          await store.indexPlans()
+          consecutive = 0
+        } catch (e) {
+          const error = errorText(e)
+          if (store.paused(host) || error.includes('disallowed')) {
+            fail(b, e)
+            return
+          }
+          const permanent = /404|410|invalid image/.test(error)
+          store.failImage(job, day, permanent)
+          if (!permanent && ++consecutive >= 3) {
+            fail(b, e)
+            return
+          }
+        }
+        if (tokyoDay() !== day) return
+      }
+    }
+  }
+  try {
+    check()
+    expire(root, day)
+    log('start', day)
+    const listingTasks = Promise.allSettled([towers(), rehouse(), suumo()]).finally(() => {
+      browsing = false
+    })
+    const imageTask = photos()
+    const finished = await Promise.allSettled([listingTasks, imageTask])
+    for (const result of finished) if (result.status === 'rejected') throw result.reason
+    const lists = await listingTasks
+    for (const result of lists) if (result.status === 'rejected') throw result.reason
+    const status = store.status()
+    log('end', JSON.stringify(status))
+    if (status.errors.length) process.exitCode = 1
+  } finally {
+    store.release('daily')
+    store.close()
+  }
+}
+if (import.meta.main) await run()

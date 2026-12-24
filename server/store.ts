@@ -1,0 +1,609 @@
+import type { LeaseCosts } from '../src/types.ts'
+import { planPixels, photoPixels } from './match-media.ts'
+import { storeTerms } from './match-terms.ts'
+import { newBuildSchema, saveNewBuilds, newBuildList } from './new-builds.ts'
+import type { NewCondo } from './new-condo.ts'
+import { matchSchema, reviewMatch, syncMatches, matchPage, unitTotals } from './matching.ts'
+import { collectionSchema, report, type Batch, type JobImage } from './collection-schema.ts'
+import type { Capture } from './suumo.ts'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import {
+  ApiError,
+  imageType,
+  listing,
+  observation,
+  type Details,
+  type MediaKind,
+  type Observation,
+} from './model.ts'
+import { storage } from './storage.ts'
+
+function detailsOf(row: Record<string, unknown>): Details {
+  return JSON.parse(String(row.details))
+}
+
+// A tower page often lists many apartments. A URL alone must not join different homes.
+function compatible(a: Details, b: Details) {
+  if (a.kind !== b.kind || (a.url && b.url && a.url !== b.url)) return false
+  const normalize = (v: string | number) => String(v).normalize('NFKC').replace(/\s+/g, '').toLowerCase()
+  const keys = ['building', 'room', 'floor', 'area', 'layout', 'direction'] as const
+  return keys.every((key) => !a[key] || !b[key] || normalize(a[key]) === normalize(b[key]))
+}
+
+// Use the portal's observed age as a pair with its date. Never derive an
+// exact completion month from it or combine different stations and times.
+function supplementSuumo(current: Details, incoming: Details, day: string) {
+  if (
+    current.source !== 'SUUMO' ||
+    incoming.source !== 'SUUMO' ||
+    current.url !== incoming.url ||
+    current.address !== incoming.address
+  )
+    return false
+  let changed = false
+  if (incoming.ageYears != null && incoming.ageAsOf === day && (!current.ageAsOf || current.ageAsOf < day)) {
+    current.ageYears = incoming.ageYears
+    current.ageAsOf = day
+    changed = true
+  }
+  if (
+    incoming.station &&
+    incoming.walk != null &&
+    (current.walk == null ||
+      incoming.walk < current.walk ||
+      (!current.station && incoming.walk === current.walk))
+  ) {
+    current.station = incoming.station
+    current.walk = incoming.walk
+    changed = true
+  }
+  return changed
+}
+
+const readListing = `
+  SELECT id, details, watch, unit_id, building,
+    (SELECT json_group_array(json_object('date',date,'end',end_date,'yen',yen) ORDER BY date)
+     FROM observations WHERE listing_id = listings.id) AS history,
+    (SELECT json_group_array(json_object('id',id,'kind',kind) ORDER BY rowid)
+     FROM image_links WHERE listing_id = listings.id) AS images
+  FROM listings LEFT JOIN unit_index USING(id)`
+
+const summaryListing = `
+ SELECT id,details,watch,unit_id,building,'[]' images,
+ (SELECT json_group_array(json_object('date',date,'end',end_date,'yen',yen) ORDER BY date)
+ FROM observations WHERE rowid IN (
+ (SELECT rowid FROM observations WHERE listing_id=listings.id ORDER BY date LIMIT 1),
+ (SELECT rowid FROM observations WHERE listing_id=listings.id ORDER BY date DESC LIMIT 1)
+ )) AS history FROM listings LEFT JOIN unit_index USING(id)`
+export class Store {
+  private db: DatabaseSync
+  private check: () => void
+
+  constructor(dataDir: string, catalogDir: string) {
+    const guard = storage(dataDir)
+    this.check = guard.check
+    this.db = new DatabaseSync(guard.file)
+    try {
+      this.db.exec(`
+        PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = 3000;
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = FULL;
+        CREATE TABLE IF NOT EXISTS listings (
+          id TEXT PRIMARY KEY,
+          details TEXT NOT NULL CHECK (json_valid(details)),
+          watch INTEGER NOT NULL CHECK (watch IN (0,1))
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS source_url ON listings (json_extract(details,'$.url'));
+        CREATE TABLE IF NOT EXISTS observations (
+          listing_id TEXT NOT NULL REFERENCES listings(id),
+          date TEXT NOT NULL,
+          end_date TEXT,
+          yen INTEGER NOT NULL CHECK (yen > 0),
+          origin TEXT NOT NULL,
+          recorded_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (listing_id, date)
+        ) STRICT;
+
+      `)
+      collectionSchema(this.db)
+      matchSchema(this.db)
+      newBuildSchema(this.db)
+      this.sync()
+      for (const file of ['homes.json', 'towers.json']) {
+        const path = join(catalogDir, file)
+        if (existsSync(path)) this.import(JSON.parse(readFileSync(path, 'utf8')), 'catalog')
+      }
+    } catch (error) {
+      this.close()
+      throw error
+    }
+  }
+
+  sync() {
+    this.check()
+    if (this.db.prepare('SELECT 1 FROM match_dirty LIMIT 1').get()) this.write(() => {})
+  }
+
+  // Compute tiny signatures outside the SQLite write transaction. Older
+  // collector processes and pre-upgrade media are picked up by this sweep too.
+  async indexPlans(limit = 16) {
+    this.sync()
+    const missing = this.db
+      .prepare(
+        `
+      SELECT DISTINCT i.digest,i.kind FROM image_links i
+      LEFT JOIN plan_signatures p ON i.kind='plan' AND p.digest=i.digest
+      LEFT JOIN photo_signatures f ON i.kind='photo' AND f.digest=i.digest
+      WHERE p.digest IS NULL AND f.digest IS NULL LIMIT ?`,
+      )
+      .all(limit)
+    if (!missing.length) return 0
+    const results: { digest: SQLOutputValue; kind: SQLOutputValue; pixels: Buffer | null }[] = []
+    for (const { digest, kind } of missing) {
+      const r = this.db.prepare('SELECT content FROM image_blobs WHERE digest=?').get(digest)
+      if (r)
+        results.push({
+          digest,
+          kind,
+          pixels: await (kind === 'plan' ? planPixels : photoPixels)(r.content as Uint8Array),
+        })
+    }
+    this.write(() => {
+      const savePlan = this.db.prepare(
+        'INSERT OR IGNORE INTO plan_signatures SELECT digest,? FROM image_blobs WHERE digest=?',
+      )
+      const savePhoto = this.db.prepare(
+        'INSERT OR IGNORE INTO photo_signatures SELECT digest,? FROM image_blobs WHERE digest=?',
+      )
+      const updated = this.db.prepare(
+        'INSERT OR IGNORE INTO match_dirty SELECT listing_id FROM image_links WHERE digest=?',
+      )
+      for (const { digest, kind, pixels } of results)
+        if ((kind === 'plan' ? savePlan : savePhoto).run(pixels, digest).changes) updated.run(digest)
+    })
+    return missing.length
+  }
+  backfillSuumo(day: string, rows: Capture[]) {
+    return this.write(() => {
+      const existing = this.db
+        .prepare(`SELECT details,o.yen FROM listings l JOIN observations o ON o.listing_id=l.id
+        WHERE l.id=? AND o.date=? AND o.origin='daily'`)
+      const save = this.db.prepare('UPDATE listings SET details=? WHERE id=?')
+      let updated = 0
+      for (const row of rows) {
+        if (!row.id || row.source !== 'SUUMO' || row.history[0]?.date !== day) continue
+        const stored = existing.get(row.id, day)
+        if (!stored || stored.yen !== row.history[0].yen) continue
+        const current = detailsOf(stored)
+        if (compatible(current, row) && supplementSuumo(current, row, day)) {
+          save.run(JSON.stringify(current), row.id)
+          updated++
+        }
+      }
+      return updated
+    })
+  }
+  backfillTerms(day: string, rows: Capture[]) {
+    return this.write(() => {
+      const existing = this.db.prepare(
+        "SELECT details,o.yen FROM listings l JOIN observations o ON o.listing_id=l.id WHERE l.id=? AND o.date=? AND o.origin='daily'",
+      )
+      for (const row of rows) {
+        if (!row.id || row.kind !== 'rent' || row.history[0]?.date !== day) continue
+        const found = existing.get(row.id, day)
+        if (!found || found.yen !== row.history[0].yen) continue
+        const current = detailsOf(found)
+        if (current.source !== row.source || current.url !== row.url || !compatible(current, row)) continue
+        storeTerms(this.db, row.id, day, row)
+      }
+    })
+  }
+  rebuildMatches() {
+    this.write(() => this.db.exec('INSERT OR IGNORE INTO match_dirty SELECT id FROM listings'))
+  }
+  matches(params: URLSearchParams) {
+    this.sync()
+    return matchPage(this.db, params, (id) => this.list(id, false, false)[0])
+  }
+  decide(input: unknown) {
+    return this.write(() => {
+      syncMatches(this.db)
+      return reviewMatch(this.db, input)
+    })
+  }
+  status() {
+    this.check()
+    const pages = Number(this.db.prepare('PRAGMA page_count').get()?.page_count)
+    const pageBytes = Number(this.db.prepare('PRAGMA page_size').get()?.page_size)
+    this.sync()
+    const current = report(this.db)
+    return {
+      ...current,
+      units: unitTotals(this.db, String(current.day)),
+      running: this.running(),
+      dbBytes: pages * pageBytes,
+    }
+  }
+  lastRun() {
+    this.check()
+    return this.db.prepare('SELECT max(day) day FROM captures').get()?.day as string | undefined
+  }
+  running() {
+    const row = this.db.prepare("SELECT pid FROM capture_lease WHERE name='daily'").get()
+    if (!row) return false
+    try {
+      process.kill(Number(row.pid), 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  interrupted() {
+    return !!this.db.prepare("SELECT 1 FROM capture_lease WHERE name='daily'").get() && !this.running()
+  }
+  done(b: Batch) {
+    return this.db
+      .prepare('SELECT total FROM captures WHERE day=? AND source=? AND ward=? AND kind=? AND page=?')
+      .get(b.day, b.source, b.ward, b.kind, b.page)?.total as number | undefined
+  }
+  noteError(b: Batch, message: string) {
+    this.check()
+    this.db
+      .prepare('INSERT OR REPLACE INTO collection_errors(day,source,ward,kind,message) VALUES (?,?,?,?,?)')
+      .run(b.day, b.source, b.ward, b.kind, message.slice(0, 190))
+  }
+  paused(host: string) {
+    return this.db.prepare('SELECT reason FROM site_pause WHERE host=? AND until_ms>?').get(host, Date.now())
+      ?.reason
+  }
+  pause(host: string, reason: string, until: number) {
+    this.db.prepare('INSERT OR REPLACE INTO site_pause VALUES (?,?,?)').run(host, reason, until)
+  }
+  claim(name: string) {
+    return this.write(() => {
+      const old = this.db.prepare('SELECT pid FROM capture_lease WHERE name=?').get(name)
+      if (old) {
+        try {
+          process.kill(Number(old.pid), 0)
+          return false
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+        }
+      }
+      this.db.prepare('INSERT OR REPLACE INTO capture_lease VALUES(?,?,?)').run(name, process.pid, Date.now())
+      return true
+    })
+  }
+  release(name: string) {
+    this.db.prepare('DELETE FROM capture_lease WHERE name=? AND pid=?').run(name, process.pid)
+  }
+  captureNew(b: Batch, rows: NewCondo[]) {
+    return this.write(() => (this.done(b) ? undefined : saveNewBuilds(this.db, b, rows)))
+  }
+  projects() {
+    this.check()
+    return newBuildList(this.db)
+  }
+  capture(b: Batch, rows: Capture[]) {
+    return this.write(() => {
+      if (this.done(b)) return
+      let added = 0,
+        changed = 0,
+        seen = 0,
+        ignored = b.skipped || 0
+      const prior = this.db.prepare(
+        'SELECT yen FROM observations WHERE listing_id=? AND date<? ORDER BY date DESC LIMIT 1',
+      )
+      const queue = this.db.prepare(
+        'INSERT OR IGNORE INTO image_jobs(listing_id,slot,kind,url) VALUES(?,?,?,?)',
+      )
+      let queued = 0
+      for (const row of rows) {
+        if (!row.id || row.kind !== b.kind || row.history.length !== 1 || row.history[0].date !== b.day)
+          throw Error('invalid capture scope')
+        this.db.exec('SAVEPOINT capture_row')
+        try {
+          const { id, result } = this.upsert(row, 'daily')
+          if (row.kind === 'rent') storeTerms(this.db, id, b.day, row)
+          if (result === 'added') added++
+          const last = prior.get(id, b.day)
+          if (last && result === 'updated' && last.yen !== row.history[0].yen) changed++
+          if (result !== 'skipped') seen++
+          let slot = 1
+          for (const im of row.images ?? []) {
+            if (im.kind === 'photo' && slot > 5) continue
+            queued += Number(queue.run(id, im.kind === 'plan' ? 0 : slot++, im.kind, im.url).changes)
+          }
+          this.db.exec('RELEASE capture_row')
+        } catch (error) {
+          if (!(error instanceof ApiError)) throw error
+          this.db.exec('ROLLBACK TO capture_row; RELEASE capture_row')
+          ignored++
+        }
+      }
+      if (!rows.length || ignored >= rows.length + (b.skipped || 0)) throw Error('empty or invalid page')
+      if (queued > 0)
+        this.db
+          .prepare(
+            `INSERT INTO image_intake(day,added) VALUES(?,?)
+          ON CONFLICT(day) DO UPDATE SET added=added+excluded.added`,
+          )
+          .run(b.day, queued)
+      this.db
+        .prepare(
+          'INSERT INTO captures(day,source,ward,kind,page,total,asof,seen,added,changed,ignored) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        )
+        .run(b.day, b.source, b.ward, b.kind, b.page, b.total, b.asOf ?? null, seen, added, changed, ignored)
+      this.db
+        .prepare('DELETE FROM collection_errors WHERE day=? AND source=? AND ward=? AND kind=?')
+        .run(b.day, b.source, b.ward, b.kind)
+      return { seen, added, changed, ignored }
+    })
+  }
+  imageWork(day: string, limit: number) {
+    this.check()
+    return this.db
+      .prepare(
+        `WITH ready AS MATERIALIZED (
+      SELECT p.rowid priority,p.a,p.b FROM match_pairs p WHERE p.state='pending'
+      AND EXISTS (SELECT 1 FROM image_jobs WHERE listing_id=p.a)
+      AND EXISTS (SELECT 1 FROM image_jobs WHERE listing_id=p.b)
+    ), focus AS (
+      SELECT id,min(priority) priority FROM (SELECT a id,priority FROM ready UNION ALL SELECT b,priority FROM ready)
+      GROUP BY id
+    ), possible AS (
+      SELECT u.id,u.building,json_extract(l.details,'$.floor') floor,json_extract(l.details,'$.area') area,
+      json_extract(l.details,'$.kind') kind,json_extract(l.details,'$.layout') layout FROM unit_index u
+      JOIN listings l USING(id) JOIN image_jobs j ON u.id=j.listing_id AND j.slot=0
+      WHERE u.building NOT LIKE '!%' AND floor IS NOT NULL AND area IS NOT NULL AND layout IS NOT NULL
+      AND l.id LIKE 'suumo-%'
+    ), paired AS (
+      SELECT min(id) first,max(id) second FROM possible GROUP BY building,floor,area,kind,layout HAVING count(*)=2
+    ), plans AS MATERIALIZED (
+      SELECT first id,first batch FROM paired UNION ALL SELECT second,first FROM paired
+    )
+    SELECT j.listing_id,j.slot,j.url,j.kind FROM image_jobs j JOIN listings l ON l.id=j.listing_id
+    LEFT JOIN focus f ON f.id=l.id LEFT JOIN (SELECT id,min(batch) batch FROM plans GROUP BY id) s ON s.id=CASE WHEN j.slot=0 THEN l.id END
+    WHERE j.state='pending' AND (j.attempted IS NULL OR j.attempted<?)
+    ORDER BY l.watch DESC,CASE WHEN f.priority IS NOT NULL AND j.url NOT LIKE '%_go.jpg' THEN 0
+      WHEN s.id IS NOT NULL THEN 1 ELSE 2 END,
+      f.priority,s.batch,CASE WHEN f.priority IS NOT NULL THEN j.slot END,
+      CASE WHEN j.slot=0 THEN j.rowid WHEN j.slot=1 THEN j.rowid*4 ELSE j.rowid*16 END,j.rowid LIMIT ?`,
+      )
+      .all(day, limit) as unknown as JobImage[]
+  }
+  tried(day: string) {
+    return Number(this.db.prepare('SELECT count(*) n FROM image_jobs WHERE attempted=?').get(day)?.n)
+  }
+  failImage(job: JobImage, day: string, permanent: boolean) {
+    this.check()
+    this.db
+      .prepare(
+        "UPDATE image_jobs SET attempted=?,tries=tries+1,state=CASE WHEN tries>=2 OR ? THEN 'failed' ELSE 'pending' END WHERE listing_id=? AND slot=? AND state='pending'",
+      )
+      .run(day, +permanent, job.listing_id, job.slot)
+  }
+  saveImage(job: JobImage, day: string, bytes: Buffer) {
+    const type = imageType(bytes, 'image/webp')
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    this.write(() => {
+      const targets = this.db
+        .prepare("SELECT listing_id,kind FROM image_jobs WHERE url=? AND state='pending'")
+        .all(job.url)
+      for (const target of targets)
+        this.link(String(target.listing_id), String(target.kind), type, digest, bytes)
+      if (job.url.endsWith('_go.jpg'))
+        this.db.prepare('INSERT OR IGNORE INTO exterior_photos VALUES(?)').run(digest)
+      this.db
+        .prepare("UPDATE image_jobs SET state='saved',attempted=? WHERE url=? AND state='pending'")
+        .run(day, job.url)
+    })
+  }
+  private link(id: string, kind: string, type: string, digest: string, bytes: Buffer) {
+    this.db
+      .prepare('INSERT OR IGNORE INTO image_blobs(digest,mime,content) VALUES(?,?,?)')
+      .run(digest, type, bytes)
+    this.db
+      .prepare('INSERT OR IGNORE INTO image_links(id,listing_id,kind,digest) VALUES(?,?,?,?)')
+      .run(randomUUID(), id, kind, digest)
+  }
+
+  close() {
+    this.db.close()
+  }
+
+  private write<T>(operation: () => T) {
+    this.check()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = operation()
+      syncMatches(this.db)
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  list(id?: string, summary = false, includePending = true) {
+    this.check()
+    const query = this.db.prepare(
+      (summary ? summaryListing : readListing) + (id ? ' WHERE id = ?' : ' ORDER BY listings.rowid'),
+    )
+    const pending = new Map<string, number>()
+    if (includePending && (id || summary)) {
+      const ids = id ? ' WHERE id=?' : ''
+      const pairs = this.db
+        .prepare(
+          `SELECT unit_id, count(*) n FROM unit_index JOIN (
+        SELECT a AS id FROM match_pairs WHERE state='pending' UNION ALL SELECT b AS id FROM match_pairs WHERE state='pending'
+      ) USING(id) ` +
+            (id ? ' WHERE unit_id=(SELECT unit_id FROM unit_index' + ids + ')' : '') +
+            ' GROUP BY unit_id',
+        )
+        .all(...(id ? [id] : []))
+      for (const pair of pairs) pending.set(String(pair.unit_id), Number(pair.n))
+    }
+    return query.all(...(id ? [id] : [])).map((row) => {
+      const images: { id: string; kind: MediaKind }[] = JSON.parse(String(row.images))
+      const history: Observation[] = JSON.parse(String(row.history))
+      return {
+        id: String(row.id),
+        ...detailsOf(row),
+        ...(id
+          ? (this.db
+              .prepare(
+                'SELECT management as managementYen, deposit as depositYen, keyMoney as keyMoneyYen,day as costsDay FROM lease_costs WHERE id=? ORDER BY day DESC LIMIT 1',
+              )
+              .get(id) as (LeaseCosts & { costsDay: string }) | undefined)
+          : undefined),
+        unitId: String(row.unit_id || row.id),
+        buildingId: String(row.building || row.id),
+        ...(pending.has(String(row.unit_id)) ? { pending: pending.get(String(row.unit_id)) } : {}),
+        watch: Boolean(row.watch),
+        history: history.map(({ date, end, yen }) => (end ? { date, end, yen } : { date, yen })),
+        media: images.map((image) => ({ ...image, url: '/api/listings/' + row.id + '/media/' + image.id })),
+      }
+    })
+  }
+
+  get(id: string) {
+    const item = this.list(id)[0]
+    if (!item) throw new ApiError(404, 'not_found')
+    return item
+  }
+
+  private addQuote(id: string, quote: Observation, origin: string) {
+    const current = this.db
+      .prepare('SELECT yen, end_date FROM observations WHERE listing_id=? AND date=?')
+      .get(id, quote.date)
+    if (current) {
+      if (current.yen !== quote.yen) throw new ApiError(409, 'history_conflict', 'date')
+      if (!quote.end || (current.end_date && String(current.end_date) >= quote.end)) return false
+      this.db
+        .prepare('UPDATE observations SET end_date=? WHERE listing_id=? AND date=?')
+        .run(quote.end, id, quote.date)
+    } else {
+      this.db
+        .prepare('INSERT INTO observations(listing_id,date,end_date,yen,origin) VALUES(?,?,?,?,?)')
+        .run(id, quote.date, quote.end ?? null, quote.yen, origin)
+    }
+    return true
+  }
+
+  private upsert(input: unknown, mode: 'catalog' | 'import' | 'manual' | 'daily') {
+    const { id: requested, details, history } = listing(input, mode === 'daily' ? 'catalog' : mode)
+    let current = requested
+      ? this.db.prepare('SELECT id,details FROM listings WHERE id=?').get(requested)
+      : undefined
+    if (current && !compatible(detailsOf(current), details)) throw new ApiError(409, 'listing_conflict', 'id')
+    if (!current && details.url && (mode === 'import' || mode === 'manual')) {
+      const candidates = this.db
+        .prepare("SELECT id,details FROM listings WHERE json_extract(details,'$.url')=?")
+        .all(details.url)
+        .filter((row) => compatible(detailsOf(row), details))
+      if (candidates.length > 1) throw new ApiError(409, 'listing_conflict', 'url')
+      current = candidates[0]
+    }
+    const id = current ? String(current.id) : requested || randomUUID()
+    let changed = false
+    if (!current) {
+      this.db
+        .prepare('INSERT INTO listings(id,details,watch) VALUES (?,?,?)')
+        .run(id, JSON.stringify(details), Number(mode === 'manual'))
+    } else {
+      const merged = detailsOf(current)
+      const dailySuumo = mode === 'daily' && merged.source === 'SUUMO' && details.source === 'SUUMO'
+      if (dailySuumo) changed = supplementSuumo(merged, details, history[0].date)
+      // A refreshed catalog must not overwrite user edits with missing fields.
+      for (const [key, value] of Object.entries(details)) {
+        if (dailySuumo && ['ageYears', 'ageAsOf', 'station', 'walk'].includes(key)) continue
+        const old = merged[key as keyof Details]
+        if (value == null || value === '' || (old != null && old !== '')) continue
+        Object.assign(merged, { [key]: value })
+        changed = true
+      }
+      if (changed) this.db.prepare('UPDATE listings SET details=? WHERE id=?').run(JSON.stringify(merged), id)
+    }
+    for (const quote of history) {
+      if (this.addQuote(id, quote, mode)) changed = true
+    }
+    const result = !current ? 'added' : changed ? 'updated' : 'skipped'
+    return { id, result } as const
+  }
+
+  import(rows: unknown, mode: 'import' | 'catalog' = 'import') {
+    if (!Array.isArray(rows) || (mode === 'import' && rows.length === 0))
+      throw new ApiError(400, 'invalid_input')
+    return this.write(() => {
+      const counts = { added: 0, updated: 0, skipped: 0 }
+      rows.forEach((row, index) => {
+        try {
+          const { result } = this.upsert(row, mode)
+          counts[result]++
+        } catch (error) {
+          if (error instanceof ApiError) error.row = index + 1
+          throw error
+        }
+      })
+      return counts
+    })
+  }
+
+  add(input: unknown) {
+    const { id } = this.write(() => this.upsert(input, 'manual'))
+    return this.get(id)
+  }
+
+  watch(id: string, value: unknown) {
+    if (typeof value !== 'boolean') throw new ApiError(400, 'invalid_input', 'watch')
+    this.write(() => this.db.prepare('UPDATE listings SET watch=? WHERE id=?').run(Number(value), id))
+    return this.get(id)
+  }
+
+  append(id: string, input: unknown) {
+    this.get(id)
+    this.write(() => this.addQuote(id, observation(input), 'manual'))
+    return this.get(id)
+  }
+
+  upload(id: string, kind: string | null, mime: string, bytes: Buffer) {
+    if (kind !== 'photo' && kind !== 'plan') throw new ApiError(400, 'invalid_input', 'kind')
+    this.get(id)
+    const type = imageType(bytes, mime)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    this.write(() => this.link(id, kind, type, digest, bytes))
+    return this.get(id)
+  }
+
+  media(id: string, image: string) {
+    this.check()
+    const row = this.db
+      .prepare(
+        'SELECT mime,content FROM image_links JOIN image_blobs USING(digest) WHERE id=? AND listing_id=?',
+      )
+      .get(image, id)
+    if (!row) throw new ApiError(404, 'not_found')
+    return { mime: String(row.mime), content: row.content as Uint8Array }
+  }
+
+  removeMedia(id: string, image: string) {
+    this.write(() => {
+      const link = this.db
+        .prepare('DELETE FROM image_links WHERE id=? AND listing_id=? RETURNING digest')
+        .get(image, id)
+      if (link)
+        this.db
+          .prepare(
+            'DELETE FROM image_blobs WHERE digest=? AND NOT EXISTS(SELECT 1 FROM image_links WHERE digest=?)',
+          )
+          .run(link.digest, link.digest)
+    })
+    return this.get(id)
+  }
+}

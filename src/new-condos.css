@@ -1,0 +1,254 @@
+.condo-view {
+  max-width: 1140px;
+  margin-inline: auto;
+  container: condos / inline-size;
+  overflow-wrap: anywhere;
+}
+.condo-note {
+  font-size: 13px;
+  color: var(--quiet);
+  line-height: 1.7;
+  gap: 20px;
+}
+.condo-note button {
+  background: white;
+  color: var(--primary);
+}
+.condo-tools {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.3fr) minmax(130px, 0.8fr) minmax(130px, 0.8fr) minmax(195px, 1.5fr);
+  gap: 10px;
+  margin: 18px 0;
+}
+.condo-tools .search,
+.condo-tools select {
+  margin: 0;
+  background: white;
+  border: 1px solid var(--edge);
+  height: 40px;
+  min-width: 0;
+  border-radius: 9px;
+}
+.condo-tools .search:focus-within {
+  border-color: var(--primary);
+}
+.condo-tools select {
+  font-size: 13px;
+  padding-inline: 8px;
+}
+.condo-tools .switch {
+  background: #e8eeeb;
+}
+.condo-filters {
+  margin: -6px 0 16px;
+}
+.condo-summary {
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--quiet);
+}
+.condo-summary strong {
+  font-size: 16px;
+  color: var(--ink);
+}
+.condo-caveat {
+  margin: 5px 0 16px;
+}
+.condo-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.condo-view .condo-item {
+  padding: clamp(14px, 2.2cqw, 24px);
+  padding-bottom: 8px;
+}
+.condo-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 20px;
+}
+.condo-tags {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.condo-tags span,
+.condo-tags i {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--mint);
+  color: var(--primary);
+  font-style: normal;
+}
+.condo-tags span + span {
+  background: var(--mist);
+  color: var(--quiet);
+}
+.condo-tags b {
+  font-weight: 500;
+  color: var(--quiet);
+}
+.condo-tags i {
+  background: #f8f0e3;
+  color: #86541f;
+}
+.condo-item h2 {
+  margin: 8px 0 5px;
+}
+.condo-spec {
+  font-size: 13px;
+}
+.condo-price {
+  text-align: right;
+}
+.condo-price strong {
+  font-size: clamp(18px, 2.1cqw, 24px);
+  font-weight: 630;
+  line-height: 1.35;
+  letter-spacing: -0.4px;
+}
+.condo-price small {
+  display: block;
+  font-size: 12px;
+  color: var(--quiet);
+  margin-top: 5px;
+}
+.condo-more {
+  font-size: 13px;
+  color: var(--quiet);
+  border-top: 1px solid var(--edge);
+  padding-top: 5px;
+  margin-top: 15px;
+  flex-wrap: wrap;
+  gap: 3px 15px;
+}
+.condo-more > .row {
+  gap: 18px;
+  margin-left: auto;
+}
+.condo-more a,
+.condo-more button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 38px;
+}
+.condo-more button[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.condo-fold {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 22px;
+  margin: 5px 0 10px;
+  padding: 16px;
+  border-radius: 11px;
+  background: var(--mist);
+  font-size: 13px;
+}
+.condo-fold dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-content: start;
+  gap: 10px 15px;
+  margin: 0;
+}
+.condo-fold dt,
+.condo-history time,
+.condo-fold h3 span {
+  color: var(--quiet);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.condo-fold dd {
+  margin: 0;
+}
+.condo-fold h3 {
+  font-size: 14px;
+  margin-bottom: 5px;
+}
+.condo-history {
+  max-height: 235px;
+  overflow: auto;
+}
+.condo-history > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--edge);
+}
+.condo-history > div:last-child {
+  border-bottom: 0;
+}
+.condo-history span {
+  text-align: right;
+}
+@container condos (max-width:760px) {
+  .condo-tools {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .condo-tools .switch {
+    grid-column: 1/-1;
+  }
+  .condo-tools .search {
+    grid-column: 1/-1;
+  }
+  .condo-fold {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 13px;
+  }
+}
+@container condos (max-width:580px) {
+  .condo-main {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .condo-price {
+    text-align: left;
+  }
+  .condo-note {
+    align-items: start;
+    gap: 12px;
+  }
+  .condo-note .icon-text {
+    padding-inline: 9px;
+  }
+  .condo-more {
+    padding-top: 10px;
+    margin-top: 11px;
+  }
+  .condo-more > span {
+    width: 100%;
+  }
+  .condo-more > .row {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+  .condo-more a,
+  .condo-more button {
+    min-height: 42px;
+  }
+  .condo-tools .switch button {
+    padding-inline: 5px;
+  }
+  .condo-tools select {
+    width: 100%;
+    text-overflow: ellipsis;
+  }
+  .condo-tools .search input {
+    font-size: 16px;
+  }
+  .condo-view .condo-item {
+    padding-bottom: 4px;
+  }
+  .condo-fold dl {
+    gap: 8px 12px;
+  }
+}

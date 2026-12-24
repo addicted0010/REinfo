@@ -1,0 +1,62 @@
+{
+  "パークシティ大崎 ザ タワー": {
+    "lat": 35.6224916,
+    "lng": 139.7317485,
+    "precision": "building",
+    "source": "https://www.openstreetmap.org/way/382838698"
+  },
+  "大崎ウエストシティタワーズW棟": {
+    "lat": 35.6167079,
+    "lng": 139.7270694,
+    "precision": "building",
+    "source": "https://www.openstreetmap.org/way/187653365"
+  },
+  "大崎ウエストシティタワーズE棟": {
+    "lat": 35.6165623,
+    "lng": 139.7278044,
+    "precision": "building",
+    "source": "https://www.openstreetmap.org/way/187653414"
+  },
+  "ラフィネ大崎": {
+    "lat": 35.62199784,
+    "lng": 139.7259943,
+    "precision": "block",
+    "source": "https://saigai.gsi.go.jp/jusho/download/data/13109.zip"
+  },
+  "レジディア大井町": {
+    "lat": 35.6066273,
+    "lng": 139.7324214,
+    "precision": "building",
+    "source": "https://www.openstreetmap.org/way/603955204"
+  },
+  "CORE大井町": {
+    "lat": 35.6068332,
+    "lng": 139.7328842,
+    "precision": "block",
+    "source": "https://saigai.gsi.go.jp/jusho/download/data/13109.zip"
+  },
+  "マンションアルファ不動前": {
+    "lat": 35.62847177,
+    "lng": 139.7132964,
+    "precision": "block",
+    "source": "https://saigai.gsi.go.jp/jusho/download/data/13109.zip"
+  },
+  "五反田グリーンハイツ": {
+    "lat": 35.62273969,
+    "lng": 139.7208193,
+    "precision": "block",
+    "source": "https://saigai.gsi.go.jp/jusho/download/data/13109.zip"
+  },
+  "パークホームズ武蔵小山": {
+    "lat": 35.620504,
+    "lng": 139.706227,
+    "precision": "building",
+    "source": "https://www.openstreetmap.org/way/499991215"
+  },
+  "スカーラ武蔵小山": {
+    "lat": 35.61970995,
+    "lng": 139.7058467,
+    "precision": "block",
+    "source": "https://saigai.gsi.go.jp/jusho/download/data/13109.zip"
+  }
+}

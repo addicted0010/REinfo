@@ -1,0 +1,39 @@
+[
+  {
+    "id": "example-rent-1",
+    "source": "Example",
+    "building": "サンプル大崎（架空）",
+    "address": "東京都品川区大崎一丁目",
+    "kind": "rent",
+    "station": "大崎",
+    "walk": 7,
+    "layout": "2LDK",
+    "area": 64.5,
+    "floor": 6,
+    "floors": 12,
+    "built": "2018-03",
+    "history": [
+      { "date": "2024-04-01", "yen": 280000 },
+      { "date": "2024-04-14", "yen": 275000 },
+      { "date": "2024-05-10", "yen": 265000 }
+    ]
+  },
+  {
+    "id": "example-sale-1",
+    "source": "Example",
+    "building": "サンプル芝浦（架空）",
+    "address": "東京都港区芝浦三丁目",
+    "kind": "sale",
+    "station": "田町",
+    "walk": 9,
+    "layout": "3LDK",
+    "area": 78,
+    "floor": 8,
+    "floors": 14,
+    "built": "2016-09",
+    "history": [
+      { "date": "2024-01", "end": "2024-02", "yen": 108000000 },
+      { "date": "2024-03", "yen": 105000000 }
+    ]
+  }
+]

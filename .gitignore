@@ -1,0 +1,46 @@
+# Build and tool output
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+__pycache__/
+.venv/
+.DS_Store
+
+# Local settings, credentials, LaunchAgents and diagnostics
+.local/
+.env*
+.npmrc
+*.log
+*.plist
+*.key
+*.pem
+*.p12
+*.pfx
+*.crt
+*.mobileconfig
+id_rsa*
+id_ed25519*
+*.local.json
+
+# Private databases, captures, imports, exports and backups
+*.sqlite*
+*.db*
+*.sql
+raw/
+backups/
+exports/
+uploads/
+*.html.gz*
+re-info-*.json
+*.bak
+*.zip
+*.tar.gz
+
+# Only the attributed public reference files are part of the repository.
+/data/*
+!/data/geo.json
+!/data/wardGeo.json
+!/data/rent-samples.json
+/design/reins-sample.json
+/src/TrackerReferences.tsx
