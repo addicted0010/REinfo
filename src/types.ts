@@ -8,6 +8,8 @@ export type Candidate = Details & LeaseCosts & { id?: string; history: Observati
 export type Listing = Candidate & {
   costsDay?: string
   id: string
+  pageId: string
+  pageAliases?: string[]
   unitId?: string
   buildingId?: string
   pending?: number

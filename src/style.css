@@ -603,6 +603,7 @@ main {
 .eyebrow {
   font-size: 12px;
   font-weight: 500;
+  flex-wrap: wrap;
 }
 .recent {
   margin-top: clamp(20px, 3.5cqw, 36px);
@@ -1079,6 +1080,7 @@ main {
 }
 .toast {
   position: fixed;
+  pointer-events: none;
   z-index: 50;
   bottom: 32px;
   left: 50%;

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ExternalLink, History, RefreshCw, Search } from 'lucide-react'
 import { errors, useI18n, type Text } from './i18n'
+import { ListingId } from './ListingId'
+import { normalizeIdQuery } from './listing-id'
 import { api, last, money, same } from './utils'
 import { PropertyFilterBar } from './PropertyFilterBar'
 import { emptyFilters, type PropertyFilters } from './property-filters.ts'
@@ -10,7 +12,7 @@ import './new-condos.css'
 
 type Price = { priceText: string; low: number | null; high: number | null }
 type Project = Price & {
-  id: string
+  pageId: string
   type: 'condo' | 'house'
   ward: 'shinagawa' | 'minato'
   building: string
@@ -67,7 +69,7 @@ function PhaseCard({
         ? t('竣工', '完成')
         : t('竣工或交房', '完成・引渡し')
     : t('交房', '引渡し')
-  const historyId = 'phase-history-' + p.id
+  const historyId = 'phase-history-' + p.pageId
   return (
     <article className="panel condo-item">
       <div className="condo-main">
@@ -79,6 +81,7 @@ function PhaseCard({
             {older && <i>{t('旧档案', '過去の記録')}</i>}
           </div>
           <h2>{p.building}</h2>
+          <ListingId value={p.pageId} compact />
           <div className="condo-spec">{[p.layout, p.areaText].filter(Boolean).join(' · ') || '—'}</div>
           {route && route.walk != null && (
             <div className="condo-spec">
@@ -211,17 +214,19 @@ export default function NewCondos({ initial }: { initial?: Pick<Project, 'ward' 
   for (const p of projects)
     if (lastSeen(p) > (latest.get(category(p)) || '')) latest.set(category(p), lastSeen(p))
   const older = (p: Project) => lastSeen(p) < (latest.get(category(p)) || '')
+  const idQuery = normalizeIdQuery(query)
+  const exact = idQuery && projects.some((p) => p.pageId === idQuery)
   const filteredProjects = (next: PropertyFilters) =>
     projects.filter(
       (p) =>
         (ward === 'all' || p.ward === ward) &&
         (kind === 'all' || p.type === kind) &&
         (period === 'all' || older(p) === (period === 'older')) &&
-        same([p.building, p.address, p.phase].join(' '), query) &&
+        (idQuery ? p.pageId === idQuery : same([p.building, p.address, p.phase].join(' '), query)) &&
         matchesProject(p, next),
     )
   const rows = filteredProjects(filters)
-  const placeholder = t('搜索楼名、地址或期次', '物件名・住所・販売期で検索')
+  const placeholder = t('搜索编号、楼名、地址或期次', '番号・物件名・住所・販売期で検索')
   return (
     <div className="condo-view">
       <div className="between condo-note">
@@ -316,23 +321,30 @@ export default function NewCondos({ initial }: { initial?: Pick<Project, 'ward' 
           {rows.length ? (
             <div className="condo-list">
               {rows.map((p) => (
-                <PhaseCard key={p.id} project={p} older={older(p)} filters={filters} />
+                <PhaseCard key={p.pageId} project={p} older={older(p)} filters={filters} />
               ))}
             </div>
           ) : (
             <div className="panel no-hit">
-              <span>{t('没有符合条件的档案', '該当する記録はありません')}</span>
+              <span>
+                {exact
+                  ? t(
+                      '该编号的档案被当前筛选条件隐藏。',
+                      '指定した番号の記録は現在の絞り込み条件に合いません。',
+                    )
+                  : t('没有符合条件的档案', '該当する記録はありません')}
+              </span>
               <button
                 className="link"
                 onClick={() => {
                   choose('all')
                   setKind('all')
                   setPeriod('all')
-                  search('')
+                  if (!exact) search('')
                   setFilters(emptyFilters)
                 }}
               >
-                {t('清空筛选', '条件をリセット')}
+                {exact ? t('清除其他条件并查看', '他の条件を解除して表示') : t('清空筛选', '条件をリセット')}
               </button>
             </div>
           )}

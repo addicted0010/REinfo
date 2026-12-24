@@ -36,6 +36,8 @@ import type { Listing, Page, Filter } from './types'
 import { fmt, money, change, last, delta, point, same, mainId, api, exterior } from './utils'
 import { Dialogs, type Modal } from './Dialogs'
 import { groupUnits, perUnit, unitKey } from './units'
+import { CopyNotice, ListingId } from './ListingId'
+import { normalizeIdQuery } from './listing-id'
 import './style.css'
 import { PropertyFilterBar } from './PropertyFilterBar'
 import { emptyFilters, activeFilterCount, matchesProperty, type PropertyFilters } from './property-filters'
@@ -58,6 +60,10 @@ const paths: Record<Page, string> = {
 }
 const activePage = () =>
   (Object.keys(paths) as Page[]).find((p) => paths[p] === window.location.pathname) || 'track'
+function linkedPage() {
+  if (activePage() !== 'track') return ''
+  return normalizeIdQuery(new URLSearchParams(window.location.search).get('id') || '')
+}
 const chunkSize = 80
 const narrow = window.matchMedia('(max-width: 740px)')
 const district = (address: string) => address.match(/^(?:東京都)?([^区]{1,8}区)/)?.[1] || ''
@@ -77,9 +83,9 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
   }
   const [collapsed, collapse] = useState(localStorage.getItem('compact') === 'true')
   const [mobileNav, toggle] = useState(false)
-  const [showDetail, show] = useState(false)
+  const [showDetail, show] = useState(() => !!linkedPage())
   const [property, setProperty] = useState<PropertyFilters>(emptyFilters)
-  const [query, search] = useState('')
+  const [query, search] = useState(linkedPage)
   const [filter, choose] = useState<Filter>('all')
   const [ward, setWard] = useState('')
   const [source, setSource] = useState('')
@@ -152,7 +158,12 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
     function restorePage() {
       const current = activePage()
       if (current === 'track' || current === 'map') reload()
-      show(false)
+      const target = linkedPage()
+      if (target) {
+        reset()
+        search(target)
+      }
+      show(!!target)
       toggle(false)
       focusMap(null)
       open(null)
@@ -183,15 +194,21 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
     [records],
   )
   const units = useMemo(() => groupUnits(records), [records])
+  const pageId = normalizeIdQuery(query)
+  const pageRows = useMemo(
+    () => (pageId ? records.filter((l) => l.pageId === pageId || l.pageAliases?.includes(pageId)) : records),
+    [records, pageId],
+  )
   const basicMatches = useMemo(
     () =>
-      records
+      pageRows
         .filter(
           (l) =>
             (!ward || district(l.address) === ward) &&
             (!source || l.source === source) &&
             (filter === 'all' || l.kind === filter || (filter === 'watch' && l.watch)) &&
-            (!query ||
+            (pageId ||
+              !query ||
               same(
                 [
                   l.building,
@@ -216,7 +233,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
             q2 = last(b.history)
           return (q2.end || q2.date).localeCompare(q1.end || q1.date)
         }),
-    [records, ward, source, filter, query, sort, lang],
+    [pageRows, pageId, ward, source, filter, query, sort, lang],
   )
   const stations = useMemo(() => availableStations(basicMatches), [basicMatches])
   const rawMatches = useMemo(
@@ -231,6 +248,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
   }
   const filtered = useMemo(() => perUnit(rawMatches, id), [rawMatches, id])
   const current = filtered.find((x) => x.id === id) || filtered[0]
+  const hiddenPage = !!pageId && pageRows.length > 0 && !current
   const pinnedItem = filtered.find((l) => l.id === pinned)
   const isMap = page === 'map'
   const sidebar = page === 'track' || isMap
@@ -244,6 +262,15 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
     visibleRows.unshift(activeRow)
   }
   const response = wanted && resolved?.summary === wanted ? resolved : undefined
+  // Only explicit detail visits get a permalink. Filtering the list should
+  // not fill browser history with a new entry for every keystroke.
+  useEffect(() => {
+    if (page !== 'track' || !loaded || failed) return
+    const url = new URL(window.location.href)
+    if (showDetail && current) url.searchParams.set('id', current.pageId)
+    else url.searchParams.delete('id')
+    if (url.href !== window.location.href) window.history.replaceState(null, '', url)
+  }, [page, loaded, failed, showDetail, current?.pageId])
   useEffect(() => {
     if (!wanted || resolved?.summary === wanted) return
     let stale = false
@@ -465,6 +492,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
                     <ExternalLink size={14} />
                   </a>
                 )}
+                <ListingId value={l.pageId} />
               </div>
               <h1>
                 {l.building} {l.room && '#' + l.room}
@@ -658,7 +686,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
       </div>
     )
   }
-  return (
+  const app = (
     <div
       className={
         'workspace ' +
@@ -781,14 +809,15 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
               <Search size={16} />
               <input
                 value={query}
-                placeholder={t('搜索楼名、车站、户型', '建物名・駅・間取りを検索')}
+                aria-label={t('搜索房源', '物件検索')}
+                placeholder={t('搜索编号、楼名、车站或户型', '物件番号・建物名・駅・間取りを検索')}
                 onChange={(e) => {
                   search(e.target.value)
                   focusMap(null)
                 }}
               />
               {query && (
-                <button onClick={() => search('')}>
+                <button aria-label={t('清空搜索', '検索をクリア')} onClick={() => search('')}>
                   <X size={15} />
                 </button>
               )}
@@ -884,9 +913,25 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
                   ? t('读取中…', '読み込み中…')
                   : failed
                     ? t('无法连接 Mac mini', '接続に失敗しました')
-                    : t('没有符合条件的档案', '該当する物件はありません')}
-                <button className="link" onClick={failed ? reload : reset}>
-                  {failed ? t('重试', '再試行') : t('显示全部', 'すべて表示')}
+                    : hiddenPage
+                      ? t('这套房源被当前筛选条件隐藏。', 'この物件は現在の絞り込み条件に合いません。')
+                      : t('没有符合条件的档案', '該当する物件はありません')}
+                <button
+                  className="link"
+                  onClick={
+                    failed
+                      ? reload
+                      : () => {
+                          reset()
+                          if (hiddenPage) search(pageId)
+                        }
+                  }
+                >
+                  {failed
+                    ? t('重试', '再試行')
+                    : hiddenPage
+                      ? t('清除其他条件并查看', '他の条件を解除して表示')
+                      : t('显示全部', 'すべて表示')}
                 </button>
               </div>
             )}
@@ -992,6 +1037,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
       )}
     </div>
   )
+  return <CopyNotice.Provider value={toast}>{app}</CopyNotice.Provider>
 }
 function Root() {
   const [lang, set] = useState<Language>(savedLanguage)

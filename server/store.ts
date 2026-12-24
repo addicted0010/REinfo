@@ -1,4 +1,5 @@
 import type { LeaseCosts } from '../src/types.ts'
+import { formatPageId } from '../src/listing-id.ts'
 import { planPixels, photoPixels } from './match-media.ts'
 import { storeTerms } from './match-terms.ts'
 import { newBuildSchema, saveNewBuilds, newBuildList } from './new-builds.ts'
@@ -78,8 +79,12 @@ function supplementDaily(current: Details, incoming: Details, day: string, fresh
   return changed
 }
 
+const pageNumbers = `(SELECT json_group_array(p.number ORDER BY p.number)
+  FROM page_members m JOIN property_pages p ON p.anchor=m.id
+  WHERE m.unit_id=unit_index.unit_id AND m.kind=json_extract(listings.details,'$.kind')) AS page_numbers`
+
 const readListing = `
-  SELECT id, details, watch, unit_id, building,
+  SELECT id, details, watch, unit_id, building, ${pageNumbers},
     (SELECT json_group_array(json_object('date',date,'end',end_date,'yen',yen) ORDER BY date)
      FROM observations WHERE listing_id = listings.id) AS history,
     (SELECT json_group_array(json_object('id',id,'kind',kind) ORDER BY rowid)
@@ -87,7 +92,7 @@ const readListing = `
   FROM listings LEFT JOIN unit_index USING(id)`
 
 const summaryListing = `
- SELECT id,details,watch,unit_id,building,'[]' images,
+ SELECT id,details,watch,unit_id,building,${pageNumbers},'[]' images,
  (SELECT json_group_array(json_object('date',date,'end',end_date,'yen',yen) ORDER BY date)
  FROM observations WHERE rowid IN (
  (SELECT rowid FROM observations WHERE listing_id=listings.id ORDER BY date LIMIT 1),
@@ -469,9 +474,12 @@ export class Store {
     return query.all(...(id ? [id] : [])).map((row) => {
       const images: { id: string; kind: MediaKind }[] = JSON.parse(String(row.images))
       const history: Observation[] = JSON.parse(String(row.history))
+      const [number, ...aliases]: number[] = JSON.parse(String(row.page_numbers))
       return {
         id: String(row.id),
         ...detailsOf(row),
+        pageId: formatPageId(number),
+        ...(aliases.length ? { pageAliases: aliases.map((n) => formatPageId(n)) } : {}),
         ...(id
           ? (this.db
               .prepare(

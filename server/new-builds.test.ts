@@ -2,8 +2,10 @@ import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
+import { newBuildList, newBuildSchema } from './new-builds.ts'
 import { Store } from './store.ts'
 import { perUnit } from '../src/units.ts'
 
@@ -30,6 +32,7 @@ test('new-build offers retain unknown prices, price ranges and independent phase
     access: '三田駅',
   }
   assert.equal(db.captureNew(b, [row])?.added, 1)
+  assert.equal(db.projects()[0].pageId, 'NB-000001')
   assert.equal(db.captureNew(b, [row]), undefined)
   const offer = { ...row, low: 65000000, high: 98000000, priceText: '6500万円～9800万円' }
   assert.equal(db.captureNew({ ...b, page: 2 }, [offer])?.ignored, 1)
@@ -42,6 +45,8 @@ test('new-build offers retain unknown prices, price ranges and independent phase
   })
   const list = db.projects()
   assert.equal(list.length, 2)
+  assert.equal(list.find((p) => p.id === row.id).pageId, 'NB-000001')
+  assert.equal(list.find((p) => p.id === row.id + '-2').pageId, 'NB-000002')
   assert.deepEqual(list.find((p) => p.id === row.id).history, [
     { date: b.day, low: null, high: null, priceText: row.priceText },
     { date: day2.day, low: offer.low, high: offer.high, priceText: offer.priceText },
@@ -53,6 +58,27 @@ test('new-build offers retain unknown prices, price ranges and independent phase
     /invalid project/,
   )
   assert.equal(db.projects()[0].history.length, 2)
+})
+
+test('new-build page numbers backfill dated records once and survive reordering', (t) => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(
+    'CREATE TABLE new_builds(id TEXT, day TEXT, ward TEXT, type TEXT, details TEXT, PRIMARY KEY(id,day))',
+  )
+  const insert = db.prepare("INSERT INTO new_builds VALUES(?,?,'minato','house',?)")
+  const add = (id: string, day: string) => insert.run(id, day, JSON.stringify({ id, priceText: '価格未定' }))
+  add('b', '2026-01-02')
+  add('b', '2026-01-01')
+  add('c', '2026-01-02')
+  newBuildSchema(db)
+  const ids = () => Object.fromEntries(newBuildList(db).map((p) => [p.id, p.pageId]))
+  assert.deepEqual(ids(), { b: 'NB-000001', c: 'NB-000002' })
+  add('a', '2025-12-30')
+  add('c', '2026-01-03')
+  assert.deepEqual(ids(), { a: 'NB-000003', b: 'NB-000001', c: 'NB-000002' })
+  newBuildSchema(db)
+  assert.deepEqual(ids(), { a: 'NB-000003', b: 'NB-000001', c: 'NB-000002' })
 })
 
 test('visually similar plans can suggest a match despite a missing floor but cannot auto-merge', async (t) => {

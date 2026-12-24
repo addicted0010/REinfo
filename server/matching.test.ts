@@ -88,6 +88,51 @@ test('cross-portal review retains both listings and can be reversed from either 
   assert.deepEqual(f.matches().counts, { pending: 1, confirmed: 0, excluded: 0 })
 })
 
+test('detail pages keep the earliest ID through merge and restart and recover both IDs on undo', (t) => {
+  const f = fixture(t)
+  f.capture('b', 220000)
+  const originalB = f.store.get('b').pageId
+  assert.match(originalB, /^RE-\d{6,}$/)
+  f.capture('a', 210000)
+  const originalA = f.store.get('a').pageId
+  assert.match(originalA, /^RE-\d{6,}$/)
+  assert.notEqual(originalA, originalB)
+
+  function assertMergedPage() {
+    for (const id of ['a', 'b']) {
+      const page = f.store.get(id)
+      assert.equal(page.pageId, originalB)
+      assert.deepEqual(page.pageAliases, [originalA])
+    }
+  }
+  f.store.decide({ a: 'a', b: 'b', state: 'pending', action: 'confirm' })
+  assertMergedPage()
+  f.restart()
+  assertMergedPage()
+  f.store.decide({ a: 'a', b: 'b', state: 'confirmed', action: 'undo' })
+  assert.equal(f.store.get('a').pageId, originalA)
+  assert.equal(f.store.get('b').pageId, originalB)
+})
+
+test('a newly collected offer can change the representative without changing the page ID', (t) => {
+  const f = fixture(t)
+  f.capture('b', 220000, first, { room: '801' })
+  const pageId = f.store.get('b').pageId
+  f.capture('a', 210000, next, { room: '801' })
+  assert.equal(f.unit('b'), 'a')
+  f.store.rebuildMatches()
+  const summary = f.store.list(undefined, true)
+  assert.equal(summary.length, 2)
+  for (const row of summary) {
+    assert.equal(row.pageId, pageId)
+    assert.equal(row.pageAliases, undefined)
+  }
+  f.store.decide({ a: 'a', b: 'b', state: 'confirmed', action: 'undo' })
+  assert.equal(f.store.get('b').pageId, pageId)
+  assert.match(f.store.get('a').pageId, /^RE-\d{6,}$/)
+  assert.notEqual(f.store.get('a').pageId, pageId)
+})
+
 test('all property filters must agree on one listing, on either side of a pair', (t) => {
   const f = fixture(t)
   f.capture('a', 210000, first, { walk: 3, area: 52.1 })
@@ -259,6 +304,7 @@ test('daily totals take one minimum per unit before the median, separate sale an
   f.capture('a', 245000, next, { room: '801' })
   f.capture('sale', 72000000, next, { kind: 'sale', room: '801' })
   assert.equal(f.unit('sale'), f.unit('a'))
+  assert.notEqual(f.store.get('sale').pageId, f.store.get('a').pageId)
   assert.deepEqual(f.store.status().units, [
     { ...totals, ads: 1, units: 1, median: 245000 },
     { ...totals, ads: 1, units: 1, kind: 'sale', median: 72000000 },

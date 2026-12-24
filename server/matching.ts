@@ -25,6 +25,15 @@ type Pair = {
 const key = (a: string, b: string) => (a < b ? a + '|' + b : b + '|' + a)
 const plain = (s: string) => s.normalize('NFKC').replace(/\s/g, '').toLowerCase()
 
+// One number per detail page (the same unit and transaction type as perUnit).
+// Keep its anchor when the representative changes. Merges retain both numbers,
+// so old references still resolve and a later split can recover the original IDs.
+const assignPages = (scope: string) => `
+ INSERT INTO property_pages(anchor)
+ SELECT min(m.id) FROM page_members m LEFT JOIN property_pages p ON p.anchor=m.id
+ ${scope}
+ GROUP BY m.unit_id,m.kind HAVING count(p.number)=0`
+
 // Original listings, watches, observations and media never move. The unit index
 // and the review queue are derived; explicit decisions survive every rebuild.
 export function matchSchema(db: DatabaseSync) {
@@ -41,6 +50,14 @@ export function matchSchema(db: DatabaseSync) {
  id TEXT PRIMARY KEY REFERENCES listings(id),building TEXT NOT NULL,unit_id TEXT NOT NULL
  ) STRICT;
  CREATE INDEX IF NOT EXISTS same_building ON unit_index(building);
+ CREATE INDEX IF NOT EXISTS same_unit ON unit_index(unit_id);
+ CREATE TABLE IF NOT EXISTS property_pages(
+ number INTEGER PRIMARY KEY, anchor TEXT NOT NULL UNIQUE REFERENCES listings(id)
+ ) STRICT;
+ CREATE VIEW IF NOT EXISTS page_members AS
+ SELECT u.id,u.unit_id,u.building,json_extract(l.details,'$.kind') kind
+ FROM unit_index u JOIN listings l USING(id);
+ ${assignPages('')};
  CREATE TABLE IF NOT EXISTS match_dirty(id TEXT PRIMARY KEY REFERENCES listings(id)) STRICT;
  CREATE TABLE IF NOT EXISTS match_votes(
  a TEXT REFERENCES listings(id),b TEXT REFERENCES listings(id),state TEXT NOT NULL,
@@ -338,6 +355,8 @@ export function syncMatches(db: DatabaseSync) {
       if (r.automatic && r.evidenceDay) proof.run(r.a.id, r.b.id, r.evidenceDay)
     }
   }
+  const assign = db.prepare(assignPages('WHERE m.building=?'))
+  for (const bucket of buckets) assign.run(bucket)
   db.exec('DELETE FROM match_dirty')
 }
 

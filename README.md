@@ -24,6 +24,10 @@ Open [127.0.0.1:4317](http://127.0.0.1:4317/). A fresh installation starts with 
 2. Open the fictional Ōsaki rental. Its monthly asking rent falls from ¥280,000 to ¥265,000 across three observations. The second example shows how to record a sale listing with monthly dates. JSON amounts are whole yen.
 3. Filter for **60–90 m²**, **2LDK or 3LDK**, and a **10-minute walk** to a station. Switch to the map to see the same selection. Add a maximum building age to narrow it further.
 
+### Find a page by ID
+
+Tap the ID at the top of a property page (for example, `RE-000123`) to copy it, then paste it into the tracker search box. Switching agents' offers keeps the same ID. After a merge, both original IDs still work. Rental and sale pages have separate IDs. Search for `NB-` IDs in the new-build tracker. IDs are local to your database.
+
 ### Search by train line and station
 
 In **筛选 / 絞り込み**, open **线路与车站 / 沿線・駅**. Pick a line, then select one or more stations. You can also search by name or select all the displayed stops on a line. For example, select **JR山手線 → 大崎** and set a 10-minute walk. A listing qualifies if it reports a walk of at most 10 minutes to Ōsaki, even when another station is closer.
