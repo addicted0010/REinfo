@@ -30,6 +30,10 @@ export function collectionSchema(db: DatabaseSync) {
   day TEXT,source TEXT,ward TEXT,kind TEXT,message TEXT,at TEXT DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY(day,source,ward,kind)
  ) STRICT;
+ CREATE TABLE IF NOT EXISTS sale_details(
+  listing_id TEXT PRIMARY KEY REFERENCES listings(id), checked TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('read','missing','failed','archive')), evidence TEXT
+ ) STRICT;
  CREATE TABLE IF NOT EXISTS image_jobs(
   listing_id TEXT REFERENCES listings(id),slot INTEGER,kind TEXT,url TEXT,
   state TEXT DEFAULT 'pending',tries INTEGER DEFAULT 0,attempted TEXT,
@@ -40,6 +44,9 @@ export function collectionSchema(db: DatabaseSync) {
  CREATE INDEX IF NOT EXISTS tried_images ON image_jobs(attempted,state) WHERE attempted IS NOT NULL;
  CREATE TABLE IF NOT EXISTS image_intake(
   day TEXT PRIMARY KEY, added INTEGER NOT NULL
+ ) STRICT;
+ CREATE TABLE IF NOT EXISTS image_retired(
+  day TEXT PRIMARY KEY, removed INTEGER NOT NULL
  ) STRICT;
  -- Old databases did not date the queue. Only reconstruct intake when a
  -- single collection day unambiguously accounts for the entire queue.
@@ -71,8 +78,7 @@ export function report(db: DatabaseSync) {
   const latest =
     db
       .prepare(
-        `SELECT max(day) day FROM (SELECT max(day) day FROM captures UNION ALL SELECT max(day) FROM collection_errors
-          UNION ALL SELECT max(attempted) FROM image_jobs WHERE attempted IS NOT NULL)`,
+        `SELECT max(day) day FROM (SELECT max(day) day FROM captures UNION ALL SELECT max(day) FROM collection_errors)`,
       )
       .get()?.day ?? ''
   const groups = db
@@ -89,25 +95,34 @@ export function report(db: DatabaseSync) {
   const pauses = db.prepare('SELECT host,reason FROM site_pause WHERE until_ms>?').all(Date.now())
   // A failed attempt that will be retried consumes budget but stays in the
   // queue. Completed tasks count even if several share one image file.
-  const intake = db.prepare('SELECT added FROM image_intake WHERE day=?').get(latest)
+  // A gallery can be restored between scheduled runs. Keep the last price
+  // coverage visible even if image processing has moved on to the next day.
+  const mediaDay = db
+    .prepare("SELECT max(?,coalesce(max(attempted),'')) day FROM image_jobs WHERE attempted IS NOT NULL")
+    .get(latest)!.day
+  const intake = db.prepare('SELECT added FROM image_intake WHERE day=?').get(mediaDay)
+  const retired = Number(
+    db.prepare('SELECT removed FROM image_retired WHERE day=?').get(mediaDay)?.removed || 0,
+  )
   const outcomes = db
     .prepare(
       `SELECT count(*) attempted,count(*) FILTER (WHERE state='saved') saved,
     count(*) FILTER (WHERE state='failed') failed FROM image_jobs WHERE attempted=?`,
     )
-    .get(latest)!
+    .get(mediaDay)!
   const added = Number(intake?.added ?? 0)
   const saved = Number(outcomes.saved)
   const failed = Number(outcomes.failed)
   const daily = {
-    day: latest,
+    day: mediaDay,
     limit: dailyImageLimit,
     attempted: Number(outcomes.attempted),
     added,
     saved,
     failed,
-    delta: added - saved - failed,
-    initial: latest === db.prepare('SELECT min(day) day FROM image_intake WHERE added>0').get()?.day,
+    ...(retired && { retired }),
+    delta: added - saved - failed - retired,
+    initial: mediaDay === db.prepare('SELECT min(day) day FROM image_intake WHERE added>0').get()?.day,
   }
   return { day: latest, groups, errors, media: { ...media, daily }, pauses }
 }

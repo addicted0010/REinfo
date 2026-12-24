@@ -165,6 +165,7 @@ export function listing(input: unknown, mode: 'manual' | 'import' | 'catalog') {
     throw new ApiError(400, 'invalid_input', 'history')
   const mediaUrl = url(body.mediaUrl, 'mediaUrl')
   const room = text(body.room, 'room', 32)
+  const balconyArea = number(body.balconyArea, 'balconyArea', 0.01, 1000000, false)
   return {
     id,
     details: {
@@ -175,6 +176,7 @@ export function listing(input: unknown, mode: 'manual' | 'import' | 'catalog') {
       floor,
       floors,
       area: number(body.area, 'area', 0.01, 1000000, false),
+      ...(balconyArea != null && { balconyArea }),
       layout: text(body.layout, 'layout', 48),
       direction: text(body.direction, 'direction', 48) || null,
       built,

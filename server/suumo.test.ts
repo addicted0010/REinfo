@@ -130,6 +130,50 @@ test('station route import is bounded, normalized and preserves the nearest walk
   assert.deepEqual(listing({ ...row, ...data }, 'import').details, data)
 })
 
+test('resale balcony area requires a single, explicitly labelled square-metre measurement', () => {
+  const row = (extra: string) =>
+    suumoPage(
+      `<title>港区 中古マンション</title>
+      <div class="property_unit"><div class="property_unit-title"><a href="/ms/chuko/tokyo/sc_minato/nc_123/">港テスト</a></div>
+      <dl><dt>所在地</dt><dd>東京都港区芝</dd></dl>
+      <dl><dt>販売価格</dt><dd>1億円</dd></dl>
+      <dl><dt>専有面積</dt><dd>58.86㎡（壁芯）</dd></dl>
+      <dl><dt>専用庭</dt><dd>20m2</dd></dl>
+      <dl><dt>合計面積</dt><dd>80m2</dd></dl>
+      ${extra}</div>`,
+      'minato',
+      'sale',
+      day,
+    ).rows[0]
+  const balcony = (text: string) => `<dl><dt>バルコニー</dt><dd>${text}</dd></dl>`
+  for (const text of ['4.91m<sup>2</sup>', '4.91m2', '４．９１ ㎡', '4.91m²']) {
+    const parsed = row(balcony(text))
+    assert.equal(parsed.area, 58.86)
+    assert.equal(parsed.balconyArea, 4.91)
+    assert.equal(listing(parsed, 'catalog').details.balconyArea, 4.91)
+  }
+  for (const extra of [
+    '',
+    balcony('-'),
+    balcony('4.91'),
+    balcony('4.91m²～8.1m²'),
+    balcony('4～8㎡'),
+    balcony('4.91㎡・専用庭20㎡'),
+    balcony('4.91㎡（合計）'),
+    balcony('4<br>91m2'),
+    balcony('4</dd><dd>91m2'),
+    balcony('4.91㎡') + balcony('8㎡'),
+    balcony('0m2'),
+    balcony('9999999m2'),
+  ]) {
+    const parsed = row(extra)
+    assert.equal('balconyArea' in parsed, false)
+    assert.equal('balconyArea' in listing(parsed, 'catalog').details, false)
+  }
+  for (const value of [0, -1, NaN, '4.91', 9999999])
+    assert.throws(() => listing({ ...row(''), balconyArea: value }, 'import'), { field: 'balconyArea' })
+})
+
 test('resale access handles quoted stations, multiple lines and bus-only ads', () => {
   const resale = (line: string) => {
     const html = `<title>港区 中古マンション</title>

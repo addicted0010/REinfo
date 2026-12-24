@@ -65,7 +65,9 @@ export class PublicReader {
               ? 'text/plain,*/*'
               : 'text/html',
       },
-      redirect: 'error',
+      // A removed listing can redirect to the building or search page.
+      // Never follow it or retry it as if it were a network outage.
+      redirect: 'manual',
       signal: AbortSignal.timeout(45000),
     })
     if (
@@ -87,6 +89,7 @@ export class PublicReader {
     if (!response.ok || !response.body) {
       await response.body?.cancel()
       if (resource === 'robots' && response.status === 404) return Buffer.alloc(0)
+      if (response.status >= 300 && response.status < 400) throw Error(host + ' redirected')
       throw Error(host + ' HTTP ' + response.status)
     }
     const size = resource === 'image' ? 8e6 : resource === 'robots' ? 1e6 : 14e6

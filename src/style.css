@@ -658,6 +658,12 @@ main {
 .hero-image:hover img {
   transform: scale(1.04);
 }
+.hero-image .cover-plan {
+  object-fit: contain;
+  object-position: center;
+  padding: 6px 6px 50px;
+  background: var(--mist);
+}
 .photo-action {
   position: absolute;
   right: 12px;
@@ -694,6 +700,15 @@ main {
   border-block: 1px solid var(--edge);
   gap: 10px;
 }
+.facts:has(> :nth-child(6)) {
+  grid-template-columns: repeat(6, 1fr);
+}
+@container content (max-width: 650px) {
+  .facts:has(> :nth-child(6)) {
+    grid-template-columns: repeat(3, 1fr);
+    row-gap: 13px;
+  }
+}
 .facts > div {
   display: grid;
   gap: 4px;
@@ -703,6 +718,14 @@ main {
   font-weight: 560;
   font-size: 14.5px;
   overflow-wrap: anywhere;
+}
+.detail-note {
+  margin: -4px 0 14px;
+  line-height: 1.65;
+}
+.detail-note a {
+  display: inline-block;
+  margin-inline-start: 5px;
 }
 .detail-tools {
   flex-wrap: wrap;
@@ -1010,7 +1033,15 @@ main {
 }
 .gallery {
   display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+}
+.gallery > .between {
+  flex-wrap: wrap;
+}
+.gallery .switch button {
+  flex: none;
 }
 .pick {
   position: relative;
@@ -1053,10 +1084,19 @@ main {
   padding-bottom: 3px;
 }
 .thumbs button {
+  position: relative;
   border-radius: 8px;
   border: 2px solid transparent;
   overflow: hidden;
   flex-shrink: 0;
+}
+.thumbs button span {
+  position: absolute;
+  inset: auto 0 0;
+  background: #0c2324cc;
+  color: white;
+  font-size: 11px;
+  text-align: center;
 }
 .thumbs [aria-pressed='true'] {
   border-color: var(--primary);
@@ -1136,6 +1176,11 @@ main {
   }
   .ledger th {
     font-size: 11px;
+  }
+}
+@container content (min-width: 451px) and (max-width: 560px) {
+  .photo-action svg {
+    display: none;
   }
 }
 @container content (max-width:450px) {

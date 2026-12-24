@@ -19,6 +19,7 @@ type DailyMedia = {
   day: string
   limit: number
   attempted: number
+  retired?: number
   added: number
   saved: number
   failed: number
@@ -107,6 +108,12 @@ function ImageQueueDay({ daily }: { daily: DailyMedia }) {
           </dd>
         </div>
       </dl>
+      {!!daily.retired && (
+        <p className="muted">
+          {t('已从待处理数量中扣除多余的缩略图任务', '不要なサムネイルの処理を待ち件数から除外')} ·{' '}
+          {fmt(daily.retired, 0)}
+        </p>
+      )}
       {initial && (
         <p className="capture-initial">
           <AlertCircle size={14} />
@@ -180,7 +187,9 @@ export default function Collection({
             ? t('新建独栋', '新築戸建て')
             : value === 'media'
               ? t('图片', '画像')
-              : value
+              : value === 'detail'
+                ? t('二手公寓详情', '中古マンション詳細')
+                : value
   const today = now()
   const stale =
     data?.day &&
@@ -392,8 +401,8 @@ export default function Collection({
               </dl>
               <p className="muted">
                 {t(
-                  '图片逐个下载，两次请求至少间隔 7 秒。优先处理关注房源、待核对房源的图片和户型图。每条 SUUMO 档案最多保存 1 张户型图和 5 张照片。',
-                  '画像は1件ずつ、7秒以上の間隔で取得します。お気に入り・照合候補の画像と間取り図を優先し、SUUMO の各物件につき間取り図1枚と写真5枚まで保存します。',
+                  '二手公寓每天最多核对 240 页详情，优先处理已关注房源。自动采集每条 SUUMO 档案最多保存 1 张户型图和 5 张照片，图片请求至少间隔 7 秒。',
+                  '中古マンションの詳細はお気に入りを優先し、1日最大240件を確認します。SUUMO の自動収集では1件につき間取り図1枚と写真5枚までを7秒以上の間隔で取得します。',
                 )}
               </p>
               <p className="muted">

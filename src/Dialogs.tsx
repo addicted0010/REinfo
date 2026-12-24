@@ -40,7 +40,9 @@ export function Dialogs({ modal, close, listing: l, update, visit, toast, reload
   const [images, setImages] = useState<Attachment[]>([])
   const [rows, stage] = useState<Candidate[]>([])
   const [fileUrl, focus] = useState('')
-  const [category, tab] = useState<MediaKind>('photo')
+  const [category, tab] = useState<MediaKind>(() =>
+    l?.media.length && !l.media.some((m) => m.kind === 'photo') ? 'plan' : 'photo',
+  )
   const [html, fromHTML] = useState(false)
   const [target, setTarget] = useState(0)
   useEffect(() => {
@@ -217,7 +219,12 @@ export function Dialogs({ modal, close, listing: l, update, visit, toast, reload
   }
   function gallery(item: Listing) {
     const refPhoto = exterior(item)
-    const options = item.media.filter((m) => m.kind === category).map((m) => ({ url: m.url, id: m.id }))
+    const reference = t('楼栋外观参考图', '建物外観の参考写真')
+    const media = {
+      photo: item.media.filter((m) => m.kind === 'photo'),
+      plan: item.media.filter((m) => m.kind === 'plan'),
+    }
+    const options = media[category].map((m) => ({ url: m.url, id: m.id }))
     if (category === 'photo' && refPhoto) options.push({ url: refPhoto.url, id: '' })
     const selected = options.find((m) => m.url === fileUrl) || options[0]
     return (
@@ -233,7 +240,7 @@ export function Dialogs({ modal, close, listing: l, update, visit, toast, reload
                   focus('')
                 }}
               >
-                {k === 'photo' ? t('照片', '写真') : t('户型图', '間取り図')}
+                {k === 'photo' ? t('照片', '写真') : t('户型图', '間取り図')} {media[k].length}
               </button>
             ))}
           </div>
@@ -246,14 +253,23 @@ export function Dialogs({ modal, close, listing: l, update, visit, toast, reload
         </div>
         {selected ? (
           <>
+            {!selected.id && !media.photo.length && (
+              <div className="muted">
+                {t(
+                  '暂无房源照片，下图为楼栋外观参考图。',
+                  '物件写真は未登録です。建物外観の参考写真を表示しています。',
+                )}
+              </div>
+            )}
             <a className="photo-large" target="_blank" rel="noreferrer" href={selected.url}>
-              <img src={selected.url} alt={item.building} />
+              <img src={selected.url} alt={selected.id ? item.building : reference} />
             </a>
             {options.length > 1 && (
               <div className="thumbs">
-                {options.map((o) => (
+                {options.map((o, index) => (
                   <button key={o.url} aria-pressed={o.url === selected.url} onClick={() => focus(o.url)}>
-                    <img alt={item.building} src={o.url} />
+                    <img alt={o.id ? item.building + ' ' + (index + 1) : reference} src={o.url} />
+                    {!o.id && <span aria-hidden="true">{t('参考图', '参考写真')}</span>}
                   </button>
                 ))}
               </div>
@@ -275,7 +291,7 @@ export function Dialogs({ modal, close, listing: l, update, visit, toast, reload
             ) : (
               refPhoto && (
                 <p className="muted">
-                  {t('楼栋外观', '建物外観')} ·{' '}
+                  {reference} ·{' '}
                   <a href={refPhoto.source} target="_blank" rel="noreferrer">
                     {refPhoto.author} / Wikimedia Commons
                   </a>{' '}

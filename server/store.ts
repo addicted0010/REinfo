@@ -7,6 +7,8 @@ import type { NewCondo } from './new-condo.ts'
 import { matchSchema, reviewMatch, syncMatches, matchPage, unitTotals } from './matching.ts'
 import { collectionSchema, report, type Batch, type JobImage } from './collection-schema.ts'
 import type { Capture } from './suumo.ts'
+import { detailWork, saveDetail, type SaleTarget } from './detail-queue.ts'
+import { saleDetail } from './sale-detail.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -45,6 +47,15 @@ function supplementDaily(current: Details, incoming: Details, day: string, fresh
   )
     return false
   let changed = false
+  if (
+    current.kind === 'sale' &&
+    current.source === 'SUUMO' &&
+    current.balconyArea == null &&
+    incoming.balconyArea != null
+  ) {
+    current.balconyArea = incoming.balconyArea
+    changed = true
+  }
   if (
     incoming.source === 'SUUMO' &&
     incoming.ageYears != null &&
@@ -310,6 +321,24 @@ export class Store {
     this.check()
     return newBuildList(this.db)
   }
+  detailWork(day: string) {
+    this.check()
+    return detailWork(this.db, day)
+  }
+  saveSaleDetail(target: SaleTarget, day: string, html: string) {
+    const parsed = saleDetail(html, target)
+    return this.write(() => saveDetail(this.db, target, day, parsed))
+  }
+  missSaleDetail(id: string, day: string, state: 'missing' | 'failed') {
+    this.check()
+    this.db
+      .prepare(
+        `INSERT INTO sale_details(listing_id,checked,state) VALUES(?,?,?)
+      ON CONFLICT(listing_id) DO UPDATE SET checked=excluded.checked,state=excluded.state
+      WHERE sale_details.state IN ('missing','failed')`,
+      )
+      .run(id, day, state)
+  }
   capture(b: Batch, rows: Capture[]) {
     return this.write(() => {
       if (this.done(b)) return
@@ -322,6 +351,9 @@ export class Store {
       )
       const queue = this.db.prepare(
         'INSERT OR IGNORE INTO image_jobs(listing_id,slot,kind,url) VALUES(?,?,?,?)',
+      )
+      const detailed = this.db.prepare(
+        "SELECT 1 FROM sale_details WHERE listing_id=? AND state IN ('read','archive')",
       )
       let queued = 0
       for (const row of rows) {
@@ -336,7 +368,8 @@ export class Store {
           if (last && result === 'updated' && last.yen !== row.history[0].yen) changed++
           if (result !== 'skipped') seen++
           let slot = 1
-          for (const im of row.images ?? []) {
+          const images = row.kind === 'sale' && detailed.get(id) ? [] : row.images
+          for (const im of images ?? []) {
             if (im.kind === 'photo' && slot > 5) continue
             queued += Number(queue.run(id, im.kind === 'plan' ? 0 : slot++, im.kind, im.url).changes)
           }
@@ -389,10 +422,12 @@ export class Store {
       SELECT first id,first batch FROM paired UNION ALL SELECT second,first FROM paired
     )
     SELECT j.listing_id,j.slot,j.url,j.kind FROM image_jobs j JOIN listings l ON l.id=j.listing_id
+    LEFT JOIN sale_details d ON j.listing_id=d.listing_id
     LEFT JOIN focus f ON f.id=l.id LEFT JOIN (SELECT id,min(batch) batch FROM plans GROUP BY id) s ON s.id=CASE WHEN j.slot=0 THEN l.id END
     WHERE j.state='pending' AND (j.attempted IS NULL OR j.attempted<?)
-    ORDER BY l.watch DESC,CASE WHEN f.priority IS NOT NULL AND j.url NOT LIKE '%_go.jpg' THEN 0
-      WHEN s.id IS NOT NULL THEN 1 ELSE 2 END,
+    ORDER BY (j.listing_id GLOB 'suumo-nc-*' AND d.state IS NULL),l.watch DESC,
+      CASE WHEN f.priority IS NOT NULL AND j.url NOT LIKE '%_go.jpg' THEN 0
+      WHEN s.id IS NOT NULL THEN 1 WHEN d.state='read' THEN 2 ELSE 3 END,
       f.priority,s.batch,CASE WHEN f.priority IS NOT NULL THEN j.slot END,
       CASE WHEN j.slot=0 THEN j.rowid WHEN j.slot=1 THEN j.rowid*4 ELSE j.rowid*16 END,j.rowid LIMIT ?`,
       )
@@ -405,9 +440,9 @@ export class Store {
     this.check()
     this.db
       .prepare(
-        "UPDATE image_jobs SET attempted=?,tries=tries+1,state=CASE WHEN tries>=2 OR ? THEN 'failed' ELSE 'pending' END WHERE listing_id=? AND slot=? AND state='pending'",
+        "UPDATE image_jobs SET attempted=?,tries=tries+1,state=CASE WHEN tries>=2 OR ? THEN 'failed' ELSE 'pending' END WHERE listing_id=? AND slot=? AND url=? AND state='pending'",
       )
-      .run(day, +permanent, job.listing_id, job.slot)
+      .run(day, +permanent, job.listing_id, job.slot, job.url)
   }
   saveImage(job: JobImage, day: string, bytes: Buffer) {
     const type = imageType(bytes, 'image/webp')
@@ -500,7 +535,11 @@ export class Store {
   get(id: string) {
     const item = this.list(id)[0]
     if (!item) throw new ApiError(404, 'not_found')
-    return item
+    const detail =
+      item.source === 'SUUMO' && item.kind === 'sale'
+        ? this.db.prepare('SELECT state, checked FROM sale_details WHERE listing_id=?').get(id)
+        : undefined
+    return { ...item, ...(detail && { saleDetail: detail }) }
   }
 
   private addQuote(id: string, quote: Observation, origin: string) {

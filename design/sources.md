@@ -38,7 +38,7 @@ HOME’S 不参与每日采集。个人保存的单户 HTML 可通过「导入�
 
 | 来源与入口示例 | 采集范围 | 口径与局限 |
 |---|---|---|
-| SUUMO [出租](https://suumo.jp/chintai/tokyo/sc_shinagawa/)和[二手公寓](https://suumo.jp/ms/chuko/tokyo/sc_minato/) | 列表中的报价、公开属性和部分图片 | 租金不加管理费。按网站广告或分组识别，无法保证每套房唯一。未自动读取楼栋历史栏目 |
+| SUUMO [出租](https://suumo.jp/chintai/tokyo/sc_shinagawa/)和[二手公寓](https://suumo.jp/ms/chuko/tokyo/sc_minato/) | 列表中的报价、公开属性和部分图片。二手公寓按批次核对详情页的楼层、朝向和图库 | 租金不加管理费。按网站广告或分组识别，无法保证每套房唯一。未自动读取楼栋历史栏目 |
 | SUUMO [新建公寓](https://suumo.jp/ms/shinchiku/tokyo/sc_shinagawa/)与[新建独栋](https://suumo.jp/ikkodate/tokyo/sc_minato/) | 两区列表直接采集价格原文、区间、户型、面积、交通与交付时间。公寓按广告和分期分别记录，独栋按广告记录建筑与可见土地面积，跳过纯土地广告 | 同楼可有多条广告，一个分期可含多户。预计价格带的数字仅表示原文标出的档位，报价条数不能当作独立户数。仅在新房追踪中展示 |
 | TOWERS.SELECT [出售](https://towers.select/tokyo/shinagawa-ku/sale/)和[出租](https://towers.select/tokyo/minato-ku/rent/) | 塔楼租售列表 | 另记原站信息基准日，可能早于采集日。不同广告的最低价变化不一定是同一广告改价 |
 | 三井のリハウス [品川区](https://www.rehouse.co.jp/rent/area/prefecture/13/city/13109/)和[港区](https://www.rehouse.co.jp/rent/area/prefecture/13/city/13103/) | 住宅出租，保存结构化字段 | 月租不含管理费，可识别的管理费另存。只覆盖该中介公开的房源 |

@@ -193,11 +193,18 @@ export function suumoPage(html: string, area: TowerWard, kind: Kind, today: stri
         if (key === '沿線・駅') {
           values.find('br').replaceWith('\n')
           for (const value of values.toArray()) routes.push($(value).text())
+        } else if (
+          key === 'バルコニー' &&
+          (fields.has(key) || values.length !== 1 || values.find('br').length)
+        ) {
+          // Multiple values are ambiguous. Never concatenate them into a single area.
+          fields.set(key, '')
         } else fields.set(key, clean(values.text()))
       }
       const get = (key: string) => fields.get(key) || ''
       const date = /^(\d{4})年(\d{1,2})月/.exec(get('築年月'))
       const built = date ? date[1] + '-' + date[2].padStart(2, '0') : null
+      const balconyArea = Number(/^(\d+(?:\.\d+)?)\s*m2$/.exec(get('バルコニー'))?.[1])
       const images: ImageSource[] = ad
         .find('.property_unit-object img[rel]')
         .toArray()
@@ -215,6 +222,7 @@ export function suumoPage(html: string, area: TowerWard, kind: Kind, today: stri
           floors: null,
           layout: get('間取り'),
           area: areaOf(get('専有面積')),
+          ...(balconyArea >= 0.01 && balconyArea <= 1000000 && { balconyArea }),
           built,
           images,
         },

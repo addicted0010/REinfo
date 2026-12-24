@@ -7,6 +7,7 @@ export type LeaseCosts = {
 export type Candidate = Details & LeaseCosts & { id?: string; history: Observation[] }
 export type Listing = Candidate & {
   costsDay?: string
+  saleDetail?: { state: 'read' | 'missing' | 'failed' | 'archive'; checked: string }
   id: string
   pageId: string
   pageAliases?: string[]

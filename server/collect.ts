@@ -151,6 +151,50 @@ export async function run(root = dir) {
       }
       if (scopes.every((s) => s.stop || page >= s.b.total)) break
     }
+    // Finish price coverage first. Share the list reader (including its host
+    // clock, robots policy and pauses) instead of starting a parallel crawler.
+    if (!store.paused('suumo.jp')) await salePages()
+  }
+  async function salePages() {
+    const batch = scope('SUUMO', 'all', 'detail')
+    let read = 0,
+      missing = 0,
+      failed = 0,
+      consecutive = 0
+    const targets = store.detailWork(day)
+    for (const target of targets) {
+      check()
+      let html: string
+      try {
+        html = (await reader.read(target.url)).toString('utf8')
+      } catch (e) {
+        const message = errorText(e)
+        if (/^suumo\.jp (redirected|HTTP (404|410))$/.test(message)) {
+          store.missSaleDetail(target.id, day, 'missing')
+          missing++
+          consecutive = 0
+          continue
+        }
+        fail(batch, e)
+        break
+      }
+      check()
+      archive(root, { ...batch, kind: target.id, page: 1 }, html)
+      try {
+        store.saveSaleDetail(target, day, html)
+        read++
+        consecutive = 0
+      } catch (e) {
+        if (!errorText(e).startsWith('SUUMO ')) throw e
+        store.missSaleDetail(target.id, day, 'failed')
+        failed++
+        if (++consecutive >= 3) {
+          fail(batch, e)
+          break
+        }
+      }
+    }
+    log('SUUMO sale details', { read, missing, failed })
   }
   let browsing = true
   async function photos() {

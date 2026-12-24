@@ -465,8 +465,35 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
     const unit = l.area ? q.yen / l.area : 0
     const age = ageLabel(l, t, !!l.built)
     const stops = stationDetails(l)
-    const photo = l.media.find((m) => m.kind === 'photo') || exterior(l) || l.media[0]
+    const photos = l.media.filter((m) => m.kind === 'photo')
+    const plans = l.media.filter((m) => m.kind === 'plan')
+    const photo = photos[0] || plans[0] || exterior(l)
+    const reference = t('楼栋外观参考图', '建物外観の参考写真')
     const source = l.source === 'Manual' ? t('手动录入', '手入力') : l.source
+    const saleState = l.saleDetail?.state
+    const detailNote =
+      saleState === 'archive'
+        ? t(
+            '原挂牌链接已跳转。楼层、朝向和图片已按中介编号核对。',
+            '元の掲載ページは転送されています。階数・向き・画像は仲介会社の物件番号で照合済みです。',
+          )
+        : saleState === 'missing'
+          ? t(
+              '原挂牌已无法直接打开，暂不能确认在售状态。',
+              '掲載ページを開けないため、販売状況は未確認です。',
+            )
+          : saleState === 'failed'
+            ? t('未能核实原页资料，暂不补入。', '掲載内容を照合できず、詳細の反映を保留しています。')
+            : !saleState &&
+                l.source === 'SUUMO' &&
+                l.kind === 'sale' &&
+                l.id.startsWith('suumo-nc-') &&
+                (!l.floor || !l.direction)
+              ? t(
+                  '待采集详情。每日优先核对仍在列表中的已关注房源。',
+                  '詳細は未取得です。掲載中のお気に入り物件を優先して確認します。',
+                )
+              : ''
     const p = point(l)
     const linked = units.get(unitKey(l)) || [l]
     return (
@@ -541,7 +568,11 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
             </div>
             <button className={'hero-image ' + (photo ? '' : 'no-photo')} onClick={() => open('media')}>
               {photo ? (
-                <img src={photo.url} alt={l.building} />
+                <img
+                  className={!photos.length && plans.length ? 'cover-plan' : undefined}
+                  src={photo.url}
+                  alt={l.media.length ? l.building : l.building + ' · ' + reference}
+                />
               ) : (
                 <div className="empty-photo">
                   <Images size={30} />
@@ -550,13 +581,18 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
               )}
               <span className="photo-action">
                 <Images size={15} />
-                {t('照片与户型图', '写真・間取り')}
+                {l.media.length
+                  ? t('照片 ', '写真 ') + photos.length + ' · ' + t('户型图 ', '間取り ') + plans.length
+                  : photo
+                    ? reference
+                    : t('照片与户型图', '写真・間取り')}
               </span>
             </button>
           </div>
           <div className="facts">
             {[
               [t('面积', '専有面積'), l.area ? l.area + ' ㎡' : '—'],
+              ...(l.balconyArea != null ? [[t('阳台面积', 'バルコニー面積'), l.balconyArea + ' ㎡']] : []),
               [t('户型', '間取り'), l.layout || '—'],
               [
                 t('楼层', '所在階'),
@@ -579,6 +615,16 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
               </div>
             ))}
           </div>
+          {detailNote && (
+            <div className="detail-note muted">
+              {detailNote}
+              {saleState === 'archive' && l.mediaUrl && (
+                <a href={l.mediaUrl} rel="noreferrer" target="_blank">
+                  {t('查看补充来源', '補足資料を見る')} <ExternalLink size={12} />
+                </a>
+              )}
+            </div>
+          )}
           <div className="detail-tools between">
             <div className="detail-stops muted">
               {stops.length === 0 && (

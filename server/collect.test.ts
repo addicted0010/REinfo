@@ -247,6 +247,23 @@ for (const [code, retry, minSeconds] of [
   })
 }
 
+test('a redirected listing never follows the building link or retries it as a network failure', async (t) => {
+  const { store } = fixture(t)
+  let time = Date.now()
+  t.mock.method(Date, 'now', () => (time += 25000))
+  const request = t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+    assert.equal(init.redirect, 'manual')
+    return url.pathname === '/robots.txt'
+      ? new Response('User-agent: *\nAllow: /')
+      : Response.redirect('https://suumo.jp/library/', 301)
+  })
+  await assert.rejects(
+    new PublicReader(store).text('https://suumo.jp/ms/chuko/tokyo/sc_minato/nc_123/'),
+    /redirected/,
+  )
+  assert.equal(request.mock.callCount(), 2)
+})
+
 test('a verification page on the image host pauses downloads even if status is 200', async (t) => {
   const { store } = fixture(t)
   let time = Date.now()
