@@ -7,7 +7,7 @@ import type { NewCondo } from './new-condo.ts'
 import { matchSchema, reviewMatch, syncMatches, matchPage, unitTotals } from './matching.ts'
 import { collectionSchema, report, type Batch, type JobImage } from './collection-schema.ts'
 import type { Capture } from './suumo.ts'
-import { detailWork, saveDetail, type SaleTarget } from './detail-queue.ts'
+import { detailProgress, detailWork, saveDetail, type SaleTarget } from './detail-queue.ts'
 import { saleDetail } from './sale-detail.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -256,6 +256,7 @@ export class Store {
     const current = report(this.db)
     return {
       ...current,
+      detail: detailProgress(this.db),
       units: unitTotals(this.db, String(current.day)),
       running: this.running(),
       dbBytes: pages * pageBytes,

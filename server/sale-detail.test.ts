@@ -233,3 +233,119 @@ test('a new daily price cannot repopulate unused verified gallery slots with raw
   assert.deepEqual(after.history, [...card.history, quote])
   assert.deepEqual([after.floor, after.floors, after.direction], [8, 16, '南西'])
 })
+
+function resale(n: number, date: string, ward = 'minato'): Capture {
+  return {
+    ...card,
+    id: 'suumo-nc-' + n,
+    url: 'https://suumo.jp/ms/chuko/tokyo/sc_' + ward + '/nc_' + n + '/',
+    address: (ward === 'minato' ? '東京都港区芝' : '東京都品川区大崎') + n,
+    building: 'テスト' + n,
+    history: [{ date, yen: 92000000 }],
+    images: [],
+  }
+}
+
+test('the daily detail budget survives resumed work and counts unsuccessful attempts', (t) => {
+  const store = fixture(t)
+  const rows = Array.from({ length: 362 }, (_, i) => resale(19000000 + i, day))
+  store.capture(batch, rows)
+  const targets = store.detailWork(day)
+  assert.equal(targets.length, 360)
+  store.missSaleDetail(targets[0].id, day, 'failed')
+  assert.equal(store.detailWork(day).length, 359)
+  for (const row of targets.slice(1)) store.missSaleDetail(row.id, day, 'missing')
+  assert.deepEqual(store.detailWork(day), [])
+  store.capture(
+    { ...batch, day: next },
+    rows.map((r) => ({ ...r, history: [{ date: next, yen: 92000000 }] })),
+  )
+  assert.equal(store.detailWork(next).length, 2)
+})
+
+test('detail progress uses both complete wards and separates first checks, missing fields and unavailable ads', (t) => {
+  const store = fixture(t)
+  const other = { ...batch, ward: 'shinagawa' }
+  store.capture(batch, [card])
+  assert.equal(store.status().detail, undefined)
+  store.capture(other, [resale(87654321, day, other.ward)])
+  assert.deepEqual(store.status().detail, {
+    day,
+    limit: 360,
+    tried: 0,
+    total: 2,
+    unseen: 2,
+    complete: 0,
+    unresolved: 0,
+    shinagawa: 1,
+    minato: 1,
+    sampleDays: 0,
+    avgNew: null,
+    estimateDays: null,
+  })
+  store.saveSaleDetail(store.detailWork(day).find((row) => row.id === card.id)!, day, detail(specs))
+  store.missSaleDetail('suumo-nc-87654321', day, 'missing')
+  assert.deepEqual(store.status().detail, {
+    day,
+    limit: 360,
+    tried: 2,
+    total: 2,
+    unseen: 0,
+    complete: 1,
+    unresolved: 1,
+    shinagawa: 0,
+    minato: 0,
+    sampleDays: 0,
+    avgNew: null,
+    estimateDays: 0,
+  })
+  store.capture({ ...batch, day: next }, [
+    { ...card, history: [{ date: next, yen: 91000000 }] },
+    resale(87654322, next),
+  ])
+  store.capture({ ...other, day: next, total: 2 }, [resale(87654321, next, other.ward)])
+  assert.equal(store.status().detail?.day, day)
+  store.capture({ ...other, day: next, page: 2, total: 2 }, [resale(87654323, next, other.ward)])
+  assert.deepEqual(store.status().detail, {
+    day: next,
+    limit: 360,
+    tried: 0,
+    total: 4,
+    unseen: 2,
+    complete: 1,
+    unresolved: 1,
+    shinagawa: 1,
+    minato: 1,
+    sampleDays: 1,
+    avgNew: 2,
+    estimateDays: 1,
+  })
+  const gap = '2025-01-14'
+  store.capture({ ...batch, day: gap }, [resale(87654324, gap)])
+  store.capture({ ...other, day: gap }, [resale(87654325, gap, other.ward)])
+  assert.equal(store.status().detail?.sampleDays, 1)
+  assert.equal(store.status().detail?.avgNew, 2)
+})
+
+test('the first-pass estimate accounts for intake and stops forecasting when intake consumes the budget', (t) => {
+  const store = fixture(t)
+  const rows = Array.from({ length: 360 }, (_, i) => resale(21000000 + i, next))
+  const other = { ...batch, ward: 'shinagawa' }
+  store.capture(batch, [card])
+  store.capture(other, [resale(87654321, day, other.ward)])
+  store.capture({ ...batch, day: next, total: 2 }, rows.slice(0, 200))
+  store.capture({ ...batch, day: next, page: 2, total: 2 }, rows.slice(200))
+  store.capture({ ...other, day: next }, [resale(87654321, next, other.ward)])
+  assert.equal(store.status().detail?.avgNew, 360)
+  assert.equal(store.status().detail?.estimateDays, null)
+  const date = '2025-01-13'
+  store.capture(
+    { ...batch, day: date },
+    rows.map((r) => ({ ...r, history: [{ date, yen: 92000000 }] })),
+  )
+  store.capture({ ...other, day: date }, [resale(87654321, date, other.ward)])
+  const stats = store.status().detail!
+  assert.equal(stats.avgNew, 180)
+  assert.equal(stats.unseen, 361)
+  assert.equal(stats.estimateDays, 3)
+})

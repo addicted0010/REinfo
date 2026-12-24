@@ -4,21 +4,87 @@ import type { saleDetail } from './sale-detail.ts'
 import type { ImageSource } from './suumo.ts'
 
 // The same reader handles lists and details serially. At 20 seconds apart
-// this adds at most 80 minutes of SUUMO page requests to the daily run.
-export const dailyDetailLimit = 240
+// a full batch takes about two hours, longer if the host requires it.
+export const dailyDetailLimit = 360
 export type SaleTarget = Details & { id: string }
 
-export function detailWork(db: DatabaseSync, day: string): SaleTarget[] {
-  const used = Number(
+function detailUsed(db: DatabaseSync, day: string) {
+  return Number(
     db.prepare("SELECT count(*) n FROM sale_details WHERE checked=? AND state!='archive'").get(day)?.n,
   )
+}
+
+const dailySales = `
+    FROM listings l JOIN observations o ON o.listing_id=l.id
+    LEFT JOIN sale_details d ON d.listing_id=l.id
+    WHERE o.origin='daily' AND o.date=? AND l.id GLOB 'suumo-nc-[0-9]*'
+      AND json_extract(l.details,'$.source')='SUUMO' AND json_extract(l.details,'$.kind')='sale'`
+
+export function detailProgress(db: DatabaseSync) {
+  // A partial crawl can look like a sudden drop in inventory. Wait for both
+  // wards to reach their final page (the page count can change during a run).
+  const days = db
+    .prepare(
+      `
+    WITH wards AS (
+      SELECT day,ward,sum(added) added FROM captures
+      WHERE source='SUUMO' AND kind='sale' AND ward IN ('shinagawa','minato')
+      GROUP BY day,ward HAVING min(page)=1 AND count(*)=max(page) AND max(page>=total)
+    )
+    SELECT day,sum(added) added FROM wards GROUP BY day HAVING count(*)=2
+    ORDER BY day DESC LIMIT 8`,
+    )
+    .all()
+  if (!days.length) return undefined
+  const day = String(days[0].day)
+  // Count first sightings, excluding the initial import and days after a gap.
+  const oneDay = 86400000
+  const samples = days.slice(0, -1).filter((row, i) => {
+    const date = Date.parse(String(row.day))
+    return Date.parse(day) - date < 7 * oneDay && date - Date.parse(String(days[i + 1].day)) === oneDay
+  })
+  const added = samples.reduce((sum, row) => sum + Number(row.added), 0)
+  const sampleDays = samples.length
+  const capacity = dailyDetailLimit * sampleDays - added
+  const row = db
+    .prepare(
+      `
+    SELECT count(*) total,
+      count(*) FILTER (WHERE d.state IS NULL) unseen,
+      count(*) FILTER (WHERE d.state IS NULL AND instr(json_extract(l.details,'$.url'),'/sc_shinagawa/')) shinagawa,
+      count(*) FILTER (WHERE d.state IS NULL AND instr(json_extract(l.details,'$.url'),'/sc_minato/')) minato,
+      count(*) FILTER (WHERE d.state IN ('read','archive')
+        AND json_extract(l.details,'$.floor') IS NOT NULL
+        AND json_extract(l.details,'$.floors') IS NOT NULL
+        AND nullif(json_extract(l.details,'$.direction'),'') IS NOT NULL) complete
+    ${dailySales}`,
+    )
+    .get(day)!
+  const total = Number(row.total),
+    unseen = Number(row.unseen),
+    complete = Number(row.complete)
+  return {
+    day,
+    limit: dailyDetailLimit,
+    tried: detailUsed(db, day),
+    total,
+    unseen,
+    complete,
+    unresolved: total - unseen - complete,
+    shinagawa: Number(row.shinagawa),
+    minato: Number(row.minato),
+    sampleDays,
+    avgNew: sampleDays ? added / sampleDays : null,
+    estimateDays: !unseen ? 0 : capacity > 0 ? Math.ceil((unseen * sampleDays) / capacity) : null,
+  }
+}
+
+export function detailWork(db: DatabaseSync, day: string): SaleTarget[] {
+  const used = detailUsed(db, day)
   const rows = db
     .prepare(
       `
-    SELECT l.id,l.details FROM listings l JOIN observations o ON o.listing_id=l.id
-    LEFT JOIN sale_details d ON d.listing_id=l.id
-    WHERE o.origin='daily' AND o.date=? AND l.id GLOB 'suumo-nc-[0-9]*'
-      AND json_extract(l.details,'$.source')='SUUMO' AND json_extract(l.details,'$.kind')='sale'
+    SELECT l.id,l.details ${dailySales}
       AND (d.checked IS NULL OR (d.state IN ('missing','failed') AND d.checked<=date(?,'-7 days')))
     ORDER BY l.watch DESC,d.checked IS NOT NULL,
       NOT EXISTS(SELECT 1 FROM observations prev WHERE prev.listing_id=l.id AND prev.date<o.date) DESC,

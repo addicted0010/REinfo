@@ -26,6 +26,20 @@ type DailyMedia = {
   delta: number
   initial: boolean
 }
+type DetailQueue = {
+  day: string
+  limit: number
+  tried: number
+  total: number
+  unseen: number
+  unresolved: number
+  complete: number
+  shinagawa: number
+  minato: number
+  sampleDays: number
+  avgNew: number | null
+  estimateDays: number | null
+}
 type Report = {
   day: string
   running: boolean
@@ -33,6 +47,7 @@ type Report = {
   units: { ward: string; kind: string; ads: number; units: number; median: number }[]
   groups: Group[]
   errors: { source: string; ward: string; kind: string; message: string }[]
+  detail?: DetailQueue
   media: {
     links: number
     plans: number | null
@@ -56,6 +71,77 @@ const clock = new Intl.DateTimeFormat('sv-SE', {
 function tokyo(value: string) {
   const instant = new Date(value.replace(' ', 'T') + 'Z')
   return Number.isFinite(instant.getTime()) ? clock.format(instant) : '—'
+}
+
+function DetailProgress({ detail }: { detail: DetailQueue }) {
+  const { t } = useI18n()
+  const { day, tried, limit, unseen, shinagawa, minato, sampleDays, avgNew, estimateDays } = detail
+  function forecast() {
+    if (!unseen) return t('本轮挂牌已全部核对。', '掲載物件の初回確認が完了しました。')
+    if (limit <= 0) return t('详情核对已暂停。', '詳細の確認は休止中です。')
+    if (avgNew == null) {
+      const days = fmt(Math.ceil(unseen / limit), 0)
+      return t(
+        `不计新增和重试，首轮核对至少还需 ${days} 天。估算日均新增尚需下一次完整采集。`,
+        `新着と再試行を除くと、初回確認には最短であと${days}日かかります。新着の集計には次回の全件収集が必要です。`,
+      )
+    }
+    const rate = t(
+      `根据最近 ${sampleDays} 天的完整记录，平均每天新增 ${fmt(avgNew, 1)} 条。`,
+      `集計対象の${sampleDays}日間の新着は1日平均${fmt(avgNew, 1)}件です。`,
+    )
+    if (avgNew >= limit)
+      return rate + t('按当前配额，积压不会减少。', '現在の上限では未確認件数は減りません。')
+    if (estimateDays == null) return rate
+    return (
+      rate +
+      t(
+        `按每天满额核对、扣除新增且不计重试，首轮还需约 ${fmt(estimateDays, 0)} 天。`,
+        `毎日上限まで確認すると、初回確認はあと約${fmt(estimateDays, 0)}日で完了する見込みです（新着を含み、再試行を除く）。`,
+      )
+    )
+  }
+  return (
+    <section className="panel">
+      <div className="between capture-heading">
+        <h2>SUUMO · {t('二手公寓详情', '中古マンション詳細')}</h2>
+        <span className="muted">
+          {t('本批次已用 / 每日上限', '今回の使用数 / 1日の上限')}{' '}
+          <strong>
+            {fmt(tried, 0)} / {fmt(limit, 0)}
+          </strong>{' '}
+          {t('页', 'ページ')}
+        </span>
+      </div>
+      <dl className="capture-stats">
+        <div>
+          <dt>{t('待首次核对', '初回確認待ち')}</dt>
+          <dd>{fmt(unseen, 0)}</dd>
+        </div>
+        <div>
+          <dt>{t('核对后缺项或失效', '情報不足・掲載終了')}</dt>
+          <dd>{fmt(detail.unresolved, 0)}</dd>
+        </div>
+        <div>
+          <dt>{t('已核对且三项齐全', '3項目確認済み')}</dt>
+          <dd>{fmt(detail.complete, 0)}</dd>
+        </div>
+        <div>
+          <dt>{t('挂牌总数', '掲載総数')}</dt>
+          <dd>{fmt(detail.total, 0)}</dd>
+        </div>
+      </dl>
+      <p className="muted">
+        {day} {t('挂牌中待首次核对', '掲載分の初回確認待ち')} · 品川区 {fmt(shinagawa, 0)} · 港区{' '}
+        {fmt(minato, 0)} ·{' '}
+        {t(
+          '核对楼层、总层数、朝向，已关注房源优先。',
+          '所在階・建物階数・向きを確認します（お気に入り優先）。',
+        )}
+      </p>
+      <p className="muted">{forecast()}</p>
+    </section>
+  )
 }
 
 function ImageQueueDay({ daily }: { daily: DailyMedia }) {
@@ -377,6 +463,7 @@ export default function Collection({
               ))}
             </section>
           )}
+          {data.detail?.day && <DetailProgress detail={data.detail} />}
           {media && (
             <section className="panel capture-media">
               <h2 className="row">
@@ -401,8 +488,8 @@ export default function Collection({
               </dl>
               <p className="muted">
                 {t(
-                  '二手公寓每天最多核对 240 页详情，优先处理已关注房源。自动采集每条 SUUMO 档案最多保存 1 张户型图和 5 张照片，图片请求至少间隔 7 秒。',
-                  '中古マンションの詳細はお気に入りを優先し、1日最大240件を確認します。SUUMO の自動収集では1件につき間取り図1枚と写真5枚までを7秒以上の間隔で取得します。',
+                  '自动采集每条 SUUMO 档案最多保存 1 张户型图和 5 张照片，图片请求至少间隔 7 秒。',
+                  'SUUMO の自動収集では1件につき間取り図1枚と写真5枚までを7秒以上の間隔で取得します。',
                 )}
               </p>
               <p className="muted">

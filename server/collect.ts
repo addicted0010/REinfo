@@ -153,7 +153,10 @@ export async function run(root = dir) {
     }
     // Finish price coverage first. Share the list reader (including its host
     // clock, robots policy and pauses) instead of starting a parallel crawler.
-    if (!store.paused('suumo.jp')) await salePages()
+    const salesComplete = scopes
+      .filter((s) => s.kind === 'sale')
+      .every((s) => !s.stop && s.b.total <= maxPages)
+    if (salesComplete && !store.paused('suumo.jp')) await salePages()
   }
   async function salePages() {
     const batch = scope('SUUMO', 'all', 'detail')
@@ -172,7 +175,13 @@ export async function run(root = dir) {
         if (/^suumo\.jp (redirected|HTTP (404|410))$/.test(message)) {
           store.missSaleDetail(target.id, day, 'missing')
           missing++
-          consecutive = 0
+          // A single redirect can mean an expired ad. Repeated redirects
+          // can indicate a site-wide change. Stop instead of spending the batch.
+          consecutive = message.endsWith('redirected') ? consecutive + 1 : 0
+          if (consecutive >= 3) {
+            fail(batch, e)
+            break
+          }
           continue
         }
         fail(batch, e)
