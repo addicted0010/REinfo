@@ -80,6 +80,49 @@ export function observation(input: unknown): Observation {
   return end && end !== start ? { date: start, end, yen } : { date: start, yen }
 }
 
+export type WalkingRoute = { station: string; line: string; walk: number }
+type Access = { station: string; walk: number | null; routes?: WalkingRoute[] }
+
+// Keep the station, line and walking time together. The first route also feeds
+// older clients that display only the nearest station.
+export function walkingAccess(input: WalkingRoute[]): Access {
+  const unique = new Map<string, WalkingRoute>()
+  for (const route of input) {
+    const key = route.line + '\0' + route.station
+    const existing = unique.get(key)
+    if (!existing || route.walk < existing.walk) {
+      // Tie-break on the first occurrence of the best time, not an earlier slower walk.
+      if (existing) unique.delete(key)
+      unique.set(key, route)
+    }
+  }
+  const routes = [...unique.values()].sort((a, b) => a.walk - b.walk)
+  return {
+    station: routes[0]?.station ?? '',
+    walk: routes[0]?.walk ?? null,
+    ...(routes.length && { routes }),
+  }
+}
+
+function access(body: Record<string, unknown>): Access {
+  const station = text(body.station, 'station')
+  const walk = number(body.walk, 'walk', 0, 1440)
+  if (body.routes == null) return { station, walk }
+  if (!Array.isArray(body.routes) || body.routes.length > 32)
+    throw new ApiError(400, 'invalid_input', 'routes')
+  if (!body.routes.length) return { station, walk }
+  return walkingAccess(
+    body.routes.map((item) => {
+      const r = record(item)
+      const line = text(r.line, 'line').normalize('NFKC')
+      const station = text(r.station, 'station').normalize('NFKC').replace(/駅$/, '').trim()
+      const walk = number(r.walk, 'walk', 0, 1440)
+      if (!station || walk == null) throw new ApiError(400, 'invalid_input', 'routes')
+      return { station, line, walk }
+    }),
+  )
+}
+
 export function listing(input: unknown, mode: 'manual' | 'import' | 'catalog') {
   const body = record(input)
   const id = mode === 'manual' ? '' : text(body.id, 'id', 120)
@@ -128,8 +171,7 @@ export function listing(input: unknown, mode: 'manual' | 'import' | 'catalog') {
       building,
       ...(room && { room }),
       address: text(body.address, 'address', 300),
-      station: text(body.station, 'station'),
-      walk: number(body.walk, 'walk', 0, 1440),
+      ...access(body),
       floor,
       floors,
       area: number(body.area, 'area', 0.01, 1000000, false),

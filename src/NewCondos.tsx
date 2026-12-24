@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ExternalLink, History, RefreshCw, Search } from 'lucide-react'
 import { errors, useI18n, type Text } from './i18n'
 import { api, last, money, same } from './utils'
 import { PropertyFilterBar } from './PropertyFilterBar'
 import { emptyFilters, type PropertyFilters } from './property-filters.ts'
-import { matchesProject } from './project-filter.ts'
+import { matchesProject, projectRoutes } from './project-filter.ts'
+import { selectedRoute } from './transit.ts'
 import './new-condos.css'
 
 type Price = { priceText: string; low: number | null; high: number | null }
@@ -43,10 +44,22 @@ function displayPrice({ priceText, low, high }: Price, t: Text) {
   return original || t('价格未公布', '価格未公表')
 }
 
-function PhaseCard({ project: p, older }: { project: Project; older: boolean }) {
+function PhaseCard({
+  project: p,
+  older,
+  filters,
+}: {
+  project: Project
+  older: boolean
+  filters: PropertyFilters
+}) {
   const { t } = useI18n()
   const [open, expand] = useState(false)
   const house = p.type === 'house'
+  const route =
+    filters.stations.length || filters.maxWalk
+      ? selectedRoute({ routes: projectRoutes(p.access) }, filters)
+      : undefined
   const timingLabel = house
     ? /引渡|引き渡/.test(p.delivery)
       ? t('交房', '引渡し')
@@ -67,6 +80,12 @@ function PhaseCard({ project: p, older }: { project: Project; older: boolean }) 
           </div>
           <h2>{p.building}</h2>
           <div className="condo-spec">{[p.layout, p.areaText].filter(Boolean).join(' · ') || '—'}</div>
+          {route && route.walk != null && (
+            <div className="condo-spec">
+              {route.station}
+              {t('站 · 步行 ' + route.walk + ' 分钟', '駅 · 徒歩' + route.walk + '分')}
+            </div>
+          )}
         </div>
         <div className="condo-price">
           <strong>{displayPrice(p, t)}</strong>
@@ -157,6 +176,10 @@ export default function NewCondos({ initial }: { initial?: Pick<Project, 'ward' 
   const [period, setPeriod] = useState('all')
   const [query, search] = useState('')
   const [filters, setFilters] = useState<PropertyFilters>(emptyFilters)
+  const availableStations = useMemo(
+    () => [...new Set(projects.flatMap((p) => projectRoutes(p.access).map((r) => r.station)))],
+    [projects],
+  )
   useEffect(() => {
     let active = true
     setBusy(true)
@@ -250,11 +273,12 @@ export default function NewCondos({ initial }: { initial?: Pick<Project, 'ward' 
         <PropertyFilterBar
           value={filters}
           onChange={setFilters}
+          availableStations={availableStations}
           resultCount={(next) => filteredProjects(next).length}
           hideAge
           note={t(
-            '按项目或期次筛选，面积和户型范围有交集即可，未必对应同一户。独栋只看建筑面积。步行取直达车站的最短时间，不含公交接驳。未提供楼龄。',
-            '物件・販売期の面積と間取りの範囲で絞り込みます。両方を満たす住戸があるとは限りません。戸建ては建物面積のみ、駅徒歩はバス利用を除く最短時間です。築年数の情報はありません。',
+            '按项目或期次筛选，面积和户型范围有交集即可，未必对应同一户。独栋只看建筑面积。步行时间取挂牌范围下限，不含公交接驳。未提供楼龄。',
+            '物件・販売期の面積と間取りの範囲で絞り込みます。両方を満たす住戸があるとは限りません。戸建ては建物面積のみ、駅徒歩は掲載された所要時間の下限を使用し、バス利用を除きます。築年数の情報はありません。',
           )}
         />
       </div>
@@ -292,7 +316,7 @@ export default function NewCondos({ initial }: { initial?: Pick<Project, 'ward' 
           {rows.length ? (
             <div className="condo-list">
               {rows.map((p) => (
-                <PhaseCard key={p.id} project={p} older={older(p)} />
+                <PhaseCard key={p.id} project={p} older={older(p)} filters={filters} />
               ))}
             </div>
           ) : (

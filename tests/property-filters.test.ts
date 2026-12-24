@@ -89,3 +89,37 @@ test('property API filters survive URL encoding and reject invalid ranges or unb
     assert.throws(() => parsePropertyFilters(new URLSearchParams(param)))
   assert.equal(parsePropertyFilters(new URLSearchParams('maxWalk=０９')).maxWalk, '9')
 })
+
+test('a selected station and its walking limit must match the same route', () => {
+  const listing = {
+    station: '五反田',
+    walk: 4,
+    routes: [
+      { station: '五反田', line: 'JR山手線', walk: 4 },
+      { station: '大崎', line: 'りんかい線', walk: 12 },
+      { station: '大崎', line: 'JR山手線', walk: 11 },
+    ],
+  }
+  const osaki = { ...emptyFilters, stations: ['大崎'], maxWalk: '10' }
+  assert.equal(matchesProperty(listing, osaki), false)
+  assert.equal(matchesProperty(listing, { ...osaki, maxWalk: '11' }), true)
+  assert.equal(matchesProperty(listing, { ...osaki, stations: ['大崎', '五反田'] }), true)
+  assert.equal(matchesProperty({ station: '大崎広小路', walk: 1 }, osaki), false)
+  assert.equal(matchesProperty({ station: 'Osaki Station', walk: 10 }, osaki), true)
+  assert.equal(matchesProperty({ station: '大崎駅' }, osaki), false)
+  assert.equal(matchesProperty({ station: '大崎駅' }, { ...osaki, maxWalk: '' }), true)
+  assert.equal(matchesProperty({ walk: 3 }, osaki), false)
+  assert.equal(matchesProperty({ station: '大崎', walk: 0 }, { ...osaki, maxWalk: '0' }), true)
+})
+
+test('station parameters roundtrip through the match API as exact distinct names', () => {
+  const input = { ...full, stations: ['品川', '五反田', '大崎'] }
+  assert.deepEqual(parsePropertyFilters(new URLSearchParams(propertyParams(input))), input)
+  assert.equal(activeFilterCount(input), 5)
+  assert.deepEqual(
+    parsePropertyFilters(new URLSearchParams('stations=大崎駅,Osaki+Station&stations=品川')).stations,
+    ['大崎', '品川'],
+  )
+  assert.throws(() => parsePropertyFilters(new URLSearchParams({ stations: 'x'.repeat(161) })))
+  assert.throws(() => parsePropertyFilters(new URLSearchParams({ stations: 'bad\ninput' })))
+})

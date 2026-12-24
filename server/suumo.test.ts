@@ -91,10 +91,43 @@ test('the shortest station walk retains the station name and excludes bus connec
     'ＪＲ山手線/大崎駅 歩11分',
     '都営浅草線／五反田駅 徒歩６分',
     '池上線/大崎広小路駅 歩6分',
+    'ＪＲ山手線/大崎駅 歩13分',
+    'ＪＲ山手線/五反田駅 歩7分',
   ])
   assert.deepEqual([row.station, row.walk], ['五反田', 6])
+  assert.deepEqual(row.routes, [
+    { station: '五反田', line: '都営浅草線', walk: 6 },
+    { station: '大崎広小路', line: '池上線', walk: 6 },
+    { station: '五反田', line: 'JR山手線', walk: 7 },
+    { station: '大崎', line: 'JR山手線', walk: 11 },
+  ])
   const missing = rental('新築', bus)
   assert.deepEqual([missing.station, missing.walk], ['', null])
+  assert.equal(missing.routes, undefined)
+})
+
+test('station route import is bounded, normalized and preserves the nearest walk', () => {
+  const row = rental('築8年')
+  const route = { station: '大崎駅', line: 'ＪＲ山手線', walk: 11 }
+  for (const routes of [
+    '大崎',
+    [null],
+    [{ ...route, walk: null }],
+    [{ ...route, station: '' }],
+    [{ ...route, line: 'x'.repeat(161) }],
+    [{ ...route, walk: 1441 }],
+    [{ ...route, walk: -1 }],
+    [{ ...route, walk: 1.5 }],
+    Array(33).fill(route),
+  ])
+    assert.throws(() => listing({ ...row, routes }, 'import'))
+  const data = listing({ ...row, routes: [route, { station: '品川', walk: 5 }] }, 'import').details
+  assert.deepEqual(data.routes, [
+    { station: '品川', line: '', walk: 5 },
+    { station: '大崎', line: 'JR山手線', walk: 11 },
+  ])
+  assert.deepEqual([data.station, data.walk], ['品川', 5])
+  assert.deepEqual(listing({ ...row, ...data }, 'import').details, data)
 })
 
 test('resale access handles quoted stations, multiple lines and bus-only ads', () => {
@@ -109,9 +142,16 @@ test('resale access handles quoted stations, multiple lines and bus-only ads', (
     const row = suumoPage(html, 'minato', 'sale', day).rows[0]
     assert.equal(row.built, '2000-03')
     assert.equal(row.ageYears, undefined)
-    return [row.station, row.walk]
+    return [row.station, row.walk, row.routes]
   }
-  assert.deepEqual(resale('ＪＲ山手線「品川」バス4分停歩3分'), ['', null])
-  assert.deepEqual(resale('ＪＲ山手線「品川」バス4分 「港南」徒歩3分'), ['', null])
-  assert.deepEqual(resale('山手線「田町駅」徒歩10分<br>三田線「三田」徒歩7分'), ['三田', 7])
+  assert.deepEqual(resale('ＪＲ山手線「品川」バス4分停歩3分'), ['', null, undefined])
+  assert.deepEqual(resale('ＪＲ山手線「品川」バス4分 「港南」徒歩3分'), ['', null, undefined])
+  assert.deepEqual(resale('山手線「田町駅」徒歩10分<br>三田線「三田」徒歩7分'), [
+    '三田',
+    7,
+    [
+      { line: '三田線', station: '三田', walk: 7 },
+      { line: '山手線', station: '田町', walk: 10 },
+    ],
+  ])
 })

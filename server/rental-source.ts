@@ -1,5 +1,6 @@
 import { load } from 'cheerio/slim'
 import type { Candidate } from '../src/types.ts'
+import { walkingAccess, type WalkingRoute } from './model.ts'
 
 const wards = {
   shinagawa: { code: '13109', name: '品川区' },
@@ -77,13 +78,21 @@ function parsePage(html: string, today: string, ward: RentalWard, page: number) 
     if (!/マンション|一戸建|アパート|戸建て|テラスハウス/.test(property))
       return invalid('unexpected property type')
     const building = normalize(card.find('.property-title').text())
-    const info = card
-      .find('.description-section .content p')
-      .toArray()
-      .map((el) => normalize($(el).text()))
+    const paragraphs = card.find('.description-section .content p')
+    paragraphs.find('br').replaceWith('、')
+    const info = paragraphs.toArray().map((el) => normalize($(el).text()))
     const location = info[0]?.replace(/^東京都/, '')
     if (!building || !location?.startsWith(name)) return invalid('unexpected building')
-    const access = info.map((x) => /(?:^|\s)(\S+)駅\s*徒歩\s*(\d+)分/.exec(x)).find(Boolean)
+    const walks: WalkingRoute[] = []
+    for (const text of info.slice(1)) {
+      for (const route of text.split(/(?<=分)[\s、/]+/)) {
+        if (/バス|停歩|停留所|乗車|自転車|bus/i.test(route)) continue
+        const match = /^(?:(.+?)\s+)?(\S+)駅\s*徒歩\s*(\d+)分/.exec(route)
+        if (match && +match[3] <= 1440)
+          walks.push({ line: match[1] ?? '', station: match[2], walk: +match[3] })
+      }
+    }
+    const access = walkingAccess(walks)
     const date = info.map((x) => /^(\d{4})年(\d{1,2})月/.exec(x)).find(Boolean)
     const built = date && +date[2] > 0 && +date[2] <= 12 ? date[1] + '-' + date[2].padStart(2, '0') : null
     for (const entry of card.find('.property-section').toArray()) {
@@ -105,8 +114,7 @@ function parsePage(html: string, today: string, ward: RentalWard, page: number) 
         source: '三井のリハウス',
         url: origin + href,
         address: '東京都' + location,
-        station: access?.[1] || '',
-        walk: access ? Number(access[2]) : null,
+        ...access,
         floor: floor ? (floor[1] ? -1 : 1) * Number(floor[2]) : null,
         floors: null,
         layout: fields[areaIndex - 1].replace(/^[-―—]$/, ''),

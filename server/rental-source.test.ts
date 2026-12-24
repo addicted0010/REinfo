@@ -40,6 +40,7 @@ test('rental cards carry distinct ad IDs and monthly rent in JPY, ignoring manag
     address: '東京都品川区小山4丁目',
     station: '武蔵小山',
     walk: 3,
+    routes: [{ line: '東急目黒線', station: '武蔵小山', walk: 3 }],
     built: '2003-02',
     floor: 10,
     floors: null,
@@ -53,6 +54,19 @@ test('rental cards carry distinct ad IDs and monthly rent in JPY, ignoring manag
   assert.equal(rows[1].history[0].yen, 130550)
   assert.equal(rows[1].direction, null)
   for (const record of rows) assert.doesNotThrow(() => listing(record, 'import'))
+})
+
+test('rental cards retain multiple station walks and ignore bus connections', async () => {
+  const html = page(card(section('X'))).replace(
+    '東急目黒線 武蔵小山駅 徒歩3分',
+    '東急目黒線 武蔵小山駅 徒歩9分<br>東急目黒線 西小山駅 徒歩６分</p><p>ＪＲ山手線 目黒駅 バス10分 徒歩1分',
+  )
+  const [row] = await collectRent(async () => html, day, 'shinagawa')
+  assert.deepEqual([row.station, row.walk], ['西小山', 6])
+  assert.deepEqual(row.routes, [
+    { line: '東急目黒線', station: '西小山', walk: 6 },
+    { line: '東急目黒線', station: '武蔵小山', walk: 9 },
+  ])
 })
 
 test('rental collection only requests expected ward pages and timestamps across the new year', async () => {

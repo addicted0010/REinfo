@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import rent from '../data/rent-samples.json' with { type: 'json' }
-import { matchesProject, projectAreas, projectLayouts, projectWalk } from '../src/project-filter.ts'
+import {
+  matchesProject,
+  projectAreas,
+  projectLayouts,
+  projectRoutes,
+  projectWalk,
+} from '../src/project-filter.ts'
 import { emptyFilters, matchesProperty } from '../src/property-filters.ts'
 
 const condo = {
@@ -75,6 +81,28 @@ test('station access uses shortest direct walk, never the walk to a bus stop', (
   assert.equal(projectWalk('ＪＲ山手線「品川」バス7分徒歩1分／京急線「北品川」徒歩13分'), 13)
   assert.equal(projectWalk('大崎駅 徒歩5～8分'), 5)
   assert.equal(projectWalk('自転車6分'), null)
+})
+
+test('project routes normalize both SUUMO formats and retain individual times', () => {
+  assert.deepEqual(projectRoutes(condo.access), [{ line: 'JR山手線', station: '目黒', walk: 9 }])
+  assert.deepEqual(projectRoutes(house.access), [{ line: '東急目黒線', station: '武蔵小山', walk: 4 }])
+  assert.deepEqual(projectRoutes('大崎駅 徒歩約５～８分'), [{ line: '', station: '大崎', walk: 5 }])
+  assert.deepEqual(projectRoutes('ＪＲ山手線「品川」バス7分徒歩1分／京急本線「北品川駅」徒歩13分'), [
+    { line: '京急本線', station: '北品川', walk: 13 },
+  ])
+  assert.deepEqual(projectRoutes('都営バス「八潮」徒歩2分'), [])
+})
+
+test('new-build station and walking limit must match the same route', () => {
+  const project = { ...condo, access: '東急目黒線/不動前 徒歩3分、ＪＲ山手線/目黒 徒歩９分' }
+  const filters = { ...emptyFilters, stations: ['目黒'], maxWalk: '8' }
+  assert.ok(!matchesProject(project, filters))
+  assert.ok(matchesProject(project, { ...filters, maxWalk: '9' }))
+  assert.ok(matchesProject(project, { ...filters, stations: ['不動前', '目黒'] }))
+  assert.ok(!matchesProject(house, { ...filters, maxWalk: '' }))
+  assert.ok(matchesProject(house, { ...filters, stations: ['武蔵小山'] }))
+  assert.ok(!matchesProject({ ...project, access: '徒歩5分' }, filters))
+  assert.ok(!matchesProject({ ...project, access: 'ＪＲ山手線「目黒」バス5分徒歩2分' }, filters))
 })
 
 test('project conditions are conjunctive, unknown fields are required only when filtered', () => {

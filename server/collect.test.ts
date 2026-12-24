@@ -264,7 +264,7 @@ test('a verification page on the image host pauses downloads even if status is 2
 
 test('historical SUUMO age and walking information supplements only matching daily ads and is idempotent', (t) => {
   const { store } = fixture(t)
-  const [original] = rent().rows
+  const [{ routes: _, ...original }] = rent().rows
   store.capture(scope, [original])
   const revised = { ...original, ageYears: 8, ageAsOf: day, station: '目黒', walk: 4 }
   assert.equal(
@@ -293,4 +293,41 @@ test('historical SUUMO age and walking information supplements only matching dai
   assert.deepEqual([l.ageYears, l.ageAsOf, l.built, l.station, l.walk], [9, second, null, '目黒', 4])
   assert.equal(store.backfillSuumo(day, [revised]), 0)
   assert.deepEqual(l.history, [...original.history, { date: second, yen: 120000 }])
+})
+
+test('legacy ads gain all verified routes and newer daily transport supersedes older archives', (t) => {
+  const { store } = fixture(t)
+  const [{ routes: _, ...original }] = rent().rows
+  const id = original.id!
+  store.capture(scope, [original])
+  const archived = {
+    ...original,
+    routes: [
+      { station: '大崎', line: '山手線', walk: 6 },
+      { station: '五反田', line: '都営浅草線', walk: 12 },
+    ],
+  }
+  assert.equal(store.backfillSuumo(day, [{ ...archived, address: '別の住所' }]), 0)
+  assert.equal(store.backfillSuumo(day, [archived]), 1)
+  assert.equal(store.backfillSuumo(day, [archived]), 0)
+  assert.deepEqual(store.list(id, true)[0].routes, archived.routes)
+  const sameDay = {
+    ...original,
+    routes: [
+      { station: '大崎', line: '山手線', walk: 4 },
+      { station: '品川', line: '山手線', walk: 15 },
+    ],
+  }
+  assert.equal(store.backfillSuumo(day, [sameDay, archived]), 1)
+  assert.deepEqual(store.get(id).routes, [sameDay.routes[0], archived.routes[1], sameDay.routes[1]])
+  assert.equal(store.get(id).walk, 4)
+  assert.equal(store.backfillSuumo(day, [archived, sameDay]), 0)
+  const later = '2025-01-03'
+  const routes = [{ station: '五反田', line: 'JR山手線', walk: 9 }]
+  const history = [{ date: later, yen: 120000 }]
+  store.capture({ ...scope, day: later }, [{ ...original, routes, history }])
+  assert.equal(store.backfillSuumo(day, [archived]), 0)
+  const l = store.get(id)
+  assert.deepEqual([l.station, l.walk, l.routes], ['五反田', 9, routes])
+  assert.deepEqual(l.history, [...original.history, ...history])
 })

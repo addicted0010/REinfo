@@ -705,6 +705,21 @@ main {
 }
 .detail-tools {
   flex-wrap: wrap;
+  row-gap: 14px;
+}
+.detail-stops {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.detail-stops .row {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  overflow-wrap: anywhere;
+}
+.detail-stops .route-hit {
+  color: var(--primary);
+  font-weight: 600;
 }
 .history {
   padding-bottom: 17px;

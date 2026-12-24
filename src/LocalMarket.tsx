@@ -1,3 +1,4 @@
+import { availableStations } from './transit'
 import { useEffect, useState, type ReactNode } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { useI18n } from './i18n'
@@ -23,7 +24,13 @@ async function readMarket() {
     (row) => day && sources.has(row.source) && row.history.at(-1)?.date === day && district(row),
   )
   const dates = (report.groups ?? []).flatMap((g) => (g.source === 'TOWERS.SELECT' && g.asOf ? [g.asOf] : []))
-  return { rows, day, running, asOf: [...new Set(dates)].sort().join('、') }
+  return {
+    rows,
+    stations: availableStations(rows),
+    day,
+    running,
+    asOf: [...new Set(dates)].sort().join('、'),
+  }
 }
 
 function median(prices: number[], rent: boolean) {
@@ -151,6 +158,7 @@ export default function LocalMarket({ tabs }: { tabs: ReactNode }) {
         <>
           <PropertyFilterBar
             value={filters}
+            availableStations={data.stations}
             onChange={setFilters}
             resultCount={(next) => select(next).length}
             note={t(

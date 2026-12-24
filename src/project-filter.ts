@@ -53,20 +53,36 @@ export function projectLayouts(layout: string) {
   return keys
 }
 
-// A short final walk after a bus ride is not the walking time to a station.
-export function projectWalk(access: string): number | null {
-  const times: number[] = []
-  const routes = access.normalize('NFKC').split(/(?:[\n、,;|・]|(?<=分)\s*\/)(?!\s*(?:徒歩|歩|停歩|「))/)
-  for (const route of routes) {
-    const raw = compact(route)
-    if (/バス|停歩|自転車|車で/.test(raw)) continue
-    for (const item of raw.matchAll(/(?:徒歩|(?<!停)歩)約?(\d+)(?:[~〜–-]\d+)?分/g)) times.push(+item[1])
+// Condos use "line/station 徒歩N分", while houses use "line「station」徒歩N分".
+// Preserve each station's own time, and never count a walk from a bus stop.
+function projectAccess(access: string) {
+  const routes: { station: string; walk: number; line: string }[] = []
+  let walk: number | null = null
+  const segments = access.normalize('NFKC').split(/(?:[\n、,;|・]|(?<=分)[\s/]+)(?!\s*(?:徒歩|歩|停歩|「))/)
+  for (const segment of segments) {
+    const raw = compact(segment)
+    if (/バス|停歩|停留所|乗車|自転車|車で|bus/i.test(raw)) continue
+    const time = /^(.*?)(?:徒歩|歩)約?(\d+)(?:[~〜–-]\d+)?分/.exec(raw)
+    if (!time || +time[2] > 1440) continue
+    const minutes = +time[2]
+    if (walk == null || minutes < walk) walk = minutes
+    const at =
+      /^(.*?)「([^「」]+)」$/.exec(time[1]) ??
+      /^(.*?)\/([^/]+)$/.exec(time[1]) ??
+      /^(.*?線)?([^/「」]+駅)$/.exec(time[1])
+    if (at) {
+      const station = at[2].replace(/駅$/, '')
+      if (station) routes.push({ station, walk: minutes, line: at[1] || '' })
+    }
   }
-  return times.length ? Math.min(...times) : null
+  return { routes, walk }
 }
 
+export const projectWalk = (access: string) => projectAccess(access).walk
+export const projectRoutes = (access: string) => projectAccess(access).routes
+
 export function matchesProject(p: Project, filters: PropertyFilters): boolean {
-  const { minArea, maxArea, maxWalk, layouts } = filters
+  const { minArea, maxArea, maxWalk, layouts, stations } = filters
   if (minArea || maxArea) {
     const low = minArea ? Number(minArea) : 0
     const high = maxArea ? Number(maxArea) : Infinity
@@ -76,5 +92,8 @@ export function matchesProject(p: Project, filters: PropertyFilters): boolean {
     const possible = projectLayouts(p.layout)
     if (!layouts.some((key) => possible.has(key))) return false
   }
-  return !maxWalk || matchesProperty({ walk: projectWalk(p.access) }, { ...emptyFilters, maxWalk })
+  return (
+    (!maxWalk && !stations.length) ||
+    matchesProperty(projectAccess(p.access), { ...emptyFilters, maxWalk, stations })
+  )
 }

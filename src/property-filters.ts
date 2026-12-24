@@ -1,8 +1,12 @@
+import { selectedRoute, type TransitHome } from './transit.ts'
+import { stationKey } from './rail.ts'
+
 // Shared by local lists and the paginated match API.
 export type PropertyFilters = {
   minArea: string
   maxArea: string
   layouts: string[]
+  stations: string[]
   maxWalk: string
   maxAge: string
 }
@@ -11,6 +15,7 @@ export const emptyFilters: PropertyFilters = {
   minArea: '',
   maxArea: '',
   layouts: [],
+  stations: [],
   maxWalk: '',
   maxAge: '',
 }
@@ -46,10 +51,9 @@ export function layoutKey(raw: string): string {
   return known.has(normalized) ? normalized : 'other'
 }
 
-type Property = {
+type Property = TransitHome & {
   area?: number | null
   layout?: string | null
-  walk?: number | null
   built?: string | null
   ageYears?: number | null
   ageAsOf?: string | null
@@ -87,7 +91,10 @@ export function propertyAge(home: Property, asOf = currentMonth()): number | nul
 export function matchesProperty(home: Property, f: PropertyFilters, asOf?: string) {
   if (f.minArea && (home.area == null || !(home.area >= +f.minArea))) return false
   if (f.maxArea && (home.area == null || !(home.area <= +f.maxArea))) return false
-  if (f.maxWalk && (home.walk == null || !(home.walk <= +f.maxWalk))) return false
+  if (f.stations.length) {
+    if (!selectedRoute(home, f)) return false
+  } else if (f.maxWalk && (home.walk == null || !(home.walk <= +f.maxWalk)) && !selectedRoute(home, f))
+    return false
   if (f.layouts.length && !f.layouts.includes(layoutKey(home.layout ?? ''))) return false
   if (f.maxAge) {
     const age = propertyAge(home, asOf)
@@ -96,12 +103,15 @@ export function matchesProperty(home: Property, f: PropertyFilters, asOf?: strin
   return true
 }
 export function activeFilterCount(f: PropertyFilters) {
-  return [f.minArea || f.maxArea, f.layouts.length, f.maxWalk, f.maxAge].filter(Boolean).length
+  return [f.minArea || f.maxArea, f.layouts.length, f.stations.length, f.maxWalk, f.maxAge].filter(Boolean)
+    .length
 }
 
 export function propertyParams(f: PropertyFilters): Record<string, string> {
   return Object.fromEntries(
-    Object.entries({ ...f, layouts: f.layouts.join(',') }).filter(([, v]) => v !== ''),
+    Object.entries({ ...f, layouts: f.layouts.join(','), stations: f.stations.join(',') }).filter(
+      ([, v]) => v !== '',
+    ),
   )
 }
 export function parsePropertyFilters(params: URLSearchParams): PropertyFilters {
@@ -117,10 +127,17 @@ export function parsePropertyFilters(params: URLSearchParams): PropertyFilters {
   if (minArea && maxArea && +minArea > +maxArea) throw Error('invalid_range')
   const layouts = (params.get('layouts') || '').split(',').filter(Boolean)
   if (layouts.some((v) => !known.has(v))) throw Error('invalid_input')
+  const stations = params
+    .getAll('stations')
+    .flatMap((s) => s.split(','))
+    .filter(Boolean)
+  if (stations.length > 200 || stations.some((s) => s.length > 160 || /[\u0000-\u001f]/.test(s)))
+    throw Error('invalid_input')
   return {
     minArea,
     maxArea,
     layouts: [...new Set(layouts)],
+    stations: [...new Set(stations.map(stationKey).filter(Boolean))],
     maxWalk: get('maxWalk', 1440),
     maxAge: get('maxAge', 300),
   }

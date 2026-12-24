@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown, RotateCcw, SlidersHorizontal, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, RotateCcw, SlidersHorizontal, TrainFront, X } from 'lucide-react'
+import StationPicker, { stationSummary } from './StationPicker'
 import { useI18n, type Text } from './i18n'
 import {
   activeFilterCount,
@@ -16,6 +17,7 @@ type Props = {
   value: PropertyFilters
   onChange: (next: PropertyFilters) => void
   hideAge?: boolean
+  availableStations?: string[]
   note?: string
   resultCount?: (next: PropertyFilters) => number
 }
@@ -29,6 +31,7 @@ function summary(value: PropertyFilters, t: Text) {
   const area =
     minArea && maxArea ? minArea + '–' + maxArea : minArea ? '≥' + minArea : maxArea ? '≤' + maxArea : ''
   return [
+    stationSummary(value.stations, t),
     area && area + ' ㎡',
     layouts.map((key) => layoutName(key, t)).join(' / '),
     maxWalk && t('步行≤', '徒歩≤') + maxWalk + t('分钟', '分'),
@@ -59,8 +62,8 @@ export function PropertyFilterBar(props: Props) {
         <span title={chosen}>
           {chosen ||
             (props.hideAge
-              ? t('面积 · 户型 · 步行', '面積 · 間取り · 徒歩')
-              : t('面积 · 户型 · 步行 · 楼龄', '面積 · 間取り · 徒歩 · 築年数'))}
+              ? t('车站 · 面积 · 户型 · 步行', '駅 · 面積 · 間取り · 徒歩')
+              : t('车站 · 面积 · 户型 · 步行 · 楼龄', '駅 · 面積 · 間取り · 徒歩 · 築年数'))}
         </span>
         <ChevronDown size={15} />
       </button>
@@ -80,16 +83,29 @@ export function PropertyFilterBar(props: Props) {
   )
 }
 
-function FilterEditor({ value, onChange, hideAge, note, close, resultCount }: Props & { close: () => void }) {
+function FilterEditor({
+  value,
+  onChange,
+  hideAge,
+  note,
+  close,
+  resultCount,
+  availableStations,
+}: Props & { close: () => void }) {
   const { t } = useI18n()
   const id = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   const [draft, update] = useState(value)
+  const [picking, pick] = useState(false)
+  const stationButton = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     const el = dialog.current!
     el.showModal()
     return () => el.close()
   }, [])
+  useEffect(() => {
+    if (!picking) stationButton.current?.focus({ preventScroll: true })
+  }, [picking])
   const set = (part: Partial<PropertyFilters>) => update((prev) => ({ ...prev, ...part }))
   const choice = (text: string, active: boolean, toggle: () => void) => (
     <button key={text} type="button" aria-pressed={active} onClick={toggle}>
@@ -112,7 +128,7 @@ function FilterEditor({ value, onChange, hideAge, note, close, resultCount }: Pr
             '数値を確認してください。徒歩・築年数は0以上の整数で入力してください。',
           )
   }
-  const count = next && resultCount?.(next)
+  const count = !picking && next ? resultCount?.(next) : undefined
   const field = (name: 'minArea' | 'maxArea' | 'maxWalk' | 'maxAge', label: string, unit: string) => (
     <label className="pf-input">
       <input
@@ -147,84 +163,119 @@ function FilterEditor({ value, onChange, hideAge, note, close, resultCount }: Pr
       aria-labelledby={id}
       onCancel={(e) => {
         e.preventDefault()
-        close()
+        if (picking) pick(false)
+        else close()
       }}
       onClick={(e) => {
         if (e.target === dialog.current) close()
       }}
     >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (next) {
-            onChange(next)
-            close()
-          }
-        }}
-      >
-        <header>
-          <h2 id={id}>
-            <SlidersHorizontal size={19} />
-            {t('筛选房源', '物件を絞り込む')}
-          </h2>
-          <button
-            type="button"
-            className="icon"
-            aria-label={t('取消筛选修改', '変更せず閉じる')}
-            onClick={close}
-          >
-            <X size={19} />
-          </button>
-        </header>
-        <div className="pf-fields">
-          <fieldset>
-            <legend>{t('面积', '面積')}</legend>
-            <div className="pf-size">
-              {field('minArea', t('最小面积', '面積の下限'), '㎡')}
-              <span>–</span>
-              {field('maxArea', t('最大面积', '面積の上限'), '㎡')}
-            </div>
-          </fieldset>
-          <fieldset>
-            <legend>
-              {t('户型', '間取り')}
-              <small>{t('可多选，含带储物间的 +S 户型', '複数選択可・納戸付きも含む')}</small>
-            </legend>
-            <div className="pf-layouts">
-              {choice(any, !draft.layouts.length, () => set({ layouts: [] }))}
-              {layoutChoices.map((k) =>
-                choice(layoutName(k, t), draft.layouts.includes(k), () => toggleLayout(k)),
+      {picking ? (
+        <StationPicker
+          heading={id}
+          available={availableStations}
+          value={draft.stations}
+          onChange={(stations) => set({ stations })}
+          back={() => pick(false)}
+        />
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (next) {
+              onChange(next)
+              close()
+            }
+          }}
+        >
+          <header>
+            <h2 id={id}>
+              <SlidersHorizontal size={19} />
+              {t('筛选房源', '物件を絞り込む')}
+            </h2>
+            <button
+              type="button"
+              className="icon"
+              aria-label={t('取消筛选修改', '変更せず閉じる')}
+              onClick={close}
+            >
+              <X size={19} />
+            </button>
+          </header>
+          <div className="pf-fields">
+            <div className="pf-station">
+              <button ref={stationButton} type="button" onClick={() => pick(true)}>
+                <TrainFront size={17} />
+                <strong>{t('线路与车站', '沿線・駅')}</strong>
+                <span>{stationSummary(draft.stations, t) || t('选择线路和车站', '路線・駅を選択')}</span>
+                <ChevronRight size={16} />
+              </button>
+              {draft.stations.length > 0 && (
+                <button
+                  type="button"
+                  aria-label={t('清除车站', '駅をクリア')}
+                  onClick={() => set({ stations: [] })}
+                >
+                  <X size={16} />
+                </button>
               )}
             </div>
-          </fieldset>
-          {limit('maxWalk', t('步行到车站 · 最多', '駅までの徒歩分数・上限'), [3, 5, 10, 15], '分')}
-          {!hideAge && limit('maxAge', t('楼龄 · 最多', '築年数・上限'), [5, 10, 15, 20], '年')}
-          <p>
-            {note && (
-              <>
-                {note}
-                <br />
-              </>
+            <fieldset>
+              <legend>{t('面积', '面積')}</legend>
+              <div className="pf-size">
+                {field('minArea', t('最小面积', '面積の下限'), '㎡')}
+                <span>–</span>
+                {field('maxArea', t('最大面积', '面積の上限'), '㎡')}
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>
+                {t('户型', '間取り')}
+                <small>{t('可多选，含带储物间的 +S 户型', '複数選択可・納戸付きも含む')}</small>
+              </legend>
+              <div className="pf-layouts">
+                {choice(any, !draft.layouts.length, () => set({ layouts: [] }))}
+                {layoutChoices.map((k) =>
+                  choice(layoutName(k, t), draft.layouts.includes(k), () => toggleLayout(k)),
+                )}
+              </div>
+            </fieldset>
+            {limit(
+              'maxWalk',
+              draft.stations.length
+                ? t('步行到所选车站 · 最多', '選択した駅までの徒歩分数・上限')
+                : t('步行到车站 · 最多', '駅までの徒歩分数・上限'),
+              [3, 5, 10, 15],
+              '分',
             )}
-            {t(
-              '只筛选有对应资料的房源，范围包含上下限。',
-              '条件を指定した項目が不明な物件は除外します。上下限を含みます。',
-            )}
-          </p>
-        </div>
-        {message && <p role="alert">{message}</p>}
-        <footer>
-          <button type="button" className="pf-reset" onClick={() => update(emptyFilters)}>
-            <RotateCcw size={15} />
-            {t('重置', 'リセット')}
-          </button>
-          <button type="submit" className="primary" disabled={!next}>
-            {count == null
-              ? t('应用筛选', '条件を適用')
-              : t('查看 ' + count.toLocaleString() + ' 条结果', count.toLocaleString() + ' 件を表示')}
-          </button>
-        </footer>
-      </form>
+            {!hideAge && limit('maxAge', t('楼龄 · 最多', '築年数・上限'), [5, 10, 15, 20], '年')}
+            <p>
+              {note && (
+                <>
+                  {note}
+                  <br />
+                </>
+              )}
+              {t(
+                '只筛选有对应资料的房源，范围包含上下限。',
+                '条件を指定した項目が不明な物件は除外します。上下限を含みます。',
+              )}
+            </p>
+          </div>
+          {message && <p role="alert">{message}</p>}
+          <footer>
+            <button type="button" className="pf-reset" onClick={() => update(emptyFilters)}>
+              <RotateCcw size={15} />
+              {t('重置', 'リセット')}
+            </button>
+            <button type="submit" className="primary" disabled={!next}>
+              {count == null
+                ? t('应用筛选', '条件を適用')
+                : t('查看 ' + count.toLocaleString() + ' 条结果', count.toLocaleString() + ' 件を表示')}
+            </button>
+          </footer>
+        </form>
+      )}
     </dialog>
   )
 }

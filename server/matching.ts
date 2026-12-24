@@ -424,6 +424,17 @@ export function matchPage(db: DatabaseSync, params: URLSearchParams, get: (id: s
   const automaticCount = Number(
     db.prepare("SELECT count(*) n FROM match_pairs WHERE state='confirmed' AND automatic=1").get()?.n,
   )
+  // The picker spans all tabs and pages, including the side not currently in view.
+  const stations = db
+    .prepare(
+      `
+    SELECT DISTINCT coalesce(json_extract(route.value, '$.station'), json_extract(l.details, '$.station')) AS station
+    FROM (SELECT a AS id FROM match_pairs UNION SELECT b FROM match_pairs) AS sides
+    JOIN listings l USING(id) LEFT JOIN json_each(l.details, '$.routes') route ON true
+  `,
+    )
+    .all()
+    .flatMap((r) => (typeof r.station === 'string' && r.station ? [r.station] : []))
   // Put watched homes and cross-portal comparisons near the top. Use the
   // original order for past decisions so the latest merge is easy to undo.
   const order =
@@ -440,6 +451,7 @@ export function matchPage(db: DatabaseSync, params: URLSearchParams, get: (id: s
     .all(...binds, state, limit, offset)
   return {
     counts,
+    stations,
     automaticCount,
     total,
     items: rows.map((r) => ({

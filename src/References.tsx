@@ -1,3 +1,5 @@
+import { availableStations } from './transit'
+import { stationKey } from './rail'
 import { useState } from 'react'
 import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react'
 import rent from '../data/rent-samples.json'
@@ -8,6 +10,7 @@ import { emptyFilters, matchesProperty, type PropertyFilters } from './property-
 import './analysis.css'
 import './references.css'
 
+const stations = availableStations(rent.rows)
 const wards = ['品川区', '港区'] as const
 type Ward = (typeof wards)[number]
 type Rent = (typeof rent.rows)[number]
@@ -51,6 +54,7 @@ function RentSamples() {
       <div className="ref-filters">
         <PropertyFilterBar
           value={filters}
+          availableStations={stations}
           onChange={(next) => {
             setFilters(next)
             setPage(0)
@@ -148,7 +152,7 @@ function RentSamples() {
                       <td>
                         {row.neighborhood}
                         <small>
-                          {row.station.replace(/( Station)+$/, '') || '—'}{' '}
+                          {stationKey(row.station) || '—'}{' '}
                           {row.walk != null && '· ' + t('步行 ', '徒歩') + row.walk + t(' 分钟', '分')}
                         </small>
                       </td>

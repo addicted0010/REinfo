@@ -1,3 +1,4 @@
+import { availableStations, selectedRoute, stationDetails } from './transit'
 import { useState, useEffect, useMemo, useRef, createElement, lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -197,6 +198,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
                   l.room,
                   l.address,
                   l.station,
+                  l.routes?.map((r) => r.line + ' ' + r.station).join(' '),
                   l.layout,
                   l.source,
                   l.floor && l.floor + t('楼', '階'),
@@ -216,6 +218,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
         }),
     [records, ward, source, filter, query, sort, lang],
   )
+  const stations = useMemo(() => availableStations(basicMatches), [basicMatches])
   const rawMatches = useMemo(
     () =>
       activeFilterCount(property) ? basicMatches.filter((l) => matchesProperty(l, property)) : basicMatches,
@@ -365,6 +368,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
     visit(l)
   }
   function card(l: Listing) {
+    const route = selectedRoute(l, property) ?? l
     const count = units.get(unitKey(l))?.filter((item) => item.kind === l.kind).length || 1
     const active = (isMap ? pinnedItem?.id : current?.id) === l.id
     const q = last(l.history)
@@ -383,7 +387,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
         >
           <div className="row card-tag">
             <span className={'kind ' + l.kind}>{labels[l.kind]}</span>{' '}
-            {l.station && <span className="card-station">{l.station + t('站', '駅')}</span>}{' '}
+            {route.station && <span className="card-station">{route.station + t('站', '駅')}</span>}{' '}
             {count > 1 ? (
               <span className="unit-tag">
                 {count} {t('份挂牌', '件の掲載')}
@@ -402,7 +406,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
               l.layout,
               l.area && l.area + ' ㎡',
               l.direction && direction(l.direction, lang),
-              l.walk != null && t('步行 ' + l.walk + ' 分', '徒歩' + l.walk + '分'),
+              route.walk != null && t('步行 ' + route.walk + ' 分', '徒歩' + route.walk + '分'),
               ageLabel(l, t),
             ]
               .filter(Boolean)
@@ -433,6 +437,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
     const diff = change(l)
     const unit = l.area ? q.yen / l.area : 0
     const age = ageLabel(l, t, !!l.built)
+    const stops = stationDetails(l)
     const photo = l.media.find((m) => m.kind === 'photo') || exterior(l) || l.media[0]
     const source = l.source === 'Manual' ? t('手动录入', '手入力') : l.source
     const p = point(l)
@@ -547,14 +552,29 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
             ))}
           </div>
           <div className="detail-tools between">
-            <span className="row muted">
-              <TrainFront size={15} />
-              {l.station
-                ? l.station +
-                  t('站', '駅') +
-                  (l.walk != null ? ' · ' + t('步行 ', '徒歩') + l.walk + t(' 分钟', '分') : '')
-                : t('车站未知', '最寄駅不明')}
-            </span>
+            <div className="detail-stops muted">
+              {stops.length === 0 && (
+                <span className="row">
+                  <TrainFront size={15} />
+                  {t('车站未知', '最寄駅不明')}
+                </span>
+              )}
+              {stops.map((r) => {
+                const hit =
+                  property.stations.includes(r.station) &&
+                  (!property.maxWalk || (r.walk != null && r.walk <= +property.maxWalk))
+                return (
+                  <span key={r.station} className={'row' + (hit ? ' route-hit' : '')}>
+                    <TrainFront size={15} />
+                    <span>
+                      {r.station + t('站', '駅')}
+                      {r.walk != null && ' · ' + t('步行 ', '徒歩') + r.walk + t(' 分钟', '分')}
+                    </span>
+                    {r.line && <small>{r.line}</small>}
+                  </span>
+                )
+              })}
+            </div>
             <div className="row">
               <button className="icon-text" onClick={() => watch(l)}>
                 <Bookmark size={15} fill={l.watch ? 'currentColor' : 'none'} />
@@ -821,6 +841,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
             </div>
             <PropertyFilterBar
               value={property}
+              availableStations={stations}
               onChange={(v) => {
                 setProperty(v)
                 focusMap(null)
@@ -912,7 +933,13 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
               </div>
             )
           ) : isMap ? (
-            <MapView listings={filtered} selected={pinnedItem} onSelect={focusMap} onDetail={visit} />
+            <MapView
+              filters={property}
+              listings={filtered}
+              selected={pinnedItem}
+              onSelect={focusMap}
+              onDetail={visit}
+            />
           ) : page === 'newBuilds' ? (
             <NewCondos initial={newFilter} />
           ) : page === 'matches' ? (

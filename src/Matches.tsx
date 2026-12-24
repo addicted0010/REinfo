@@ -1,3 +1,4 @@
+import { selectedRoute } from './transit'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowUpRight,
@@ -43,7 +44,13 @@ type Pair = {
   state: State
   at: string
 }
-type Result = { counts: Record<State, number>; automaticCount: number; total: number; items: Pair[] }
+type Result = {
+  counts: Record<State, number>
+  automaticCount: number
+  total: number
+  items: Pair[]
+  stations: string[]
+}
 const reviewReasons = new Set(['ambiguous', 'feeConflict', 'planConflict', 'priceConflict', 'manualReview'])
 type Props = {
   initial?: { listing: Listing; state: State }
@@ -170,6 +177,7 @@ function ComparePair({
     ['depositYen', t('押金', '敷金')],
     ['keyMoneyYen', t('礼金', '礼金')],
   ]
+  const route = (l: Offer) => (filters && selectedRoute(l, filters)) || l
   const fields: [string, (l: Offer) => string | undefined | null][] = [
     [rules.address, (l) => l.address],
     [rules.room, (l) => l.room],
@@ -183,8 +191,8 @@ function ComparePair({
     [rules.direction, (l) => direction(l.direction, lang)],
     [t('建成', '築年月'), (l) => l.built],
     [t('楼龄', '築年数'), (l) => ageLabel(l, t, false)],
-    [t('车站', '最寄駅'), (l) => l.station],
-    [t('步行到站', '駅徒歩'), (l) => (l.walk == null ? null : l.walk + t(' 分钟', '分'))],
+    [t('车站', '駅'), (l) => route(l).station],
+    [t('步行到站', '駅徒歩'), (l) => (route(l).walk == null ? null : route(l).walk + t(' 分钟', '分'))],
   ]
   if (filters) {
     fields.unshift([
@@ -542,6 +550,7 @@ export default function Matches({ changed, visit, initial }: Props) {
         <fieldset className="match-filters" disabled={saving}>
           <PropertyFilterBar
             value={filters}
+            availableStations={result?.stations}
             onChange={changeFilters}
             note={t(
               '任一份挂牌同时满足所选条件即可显示。',

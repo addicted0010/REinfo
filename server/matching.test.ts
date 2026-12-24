@@ -436,3 +436,19 @@ test('a common model photo vetoes near copies and repeated paired units on other
   assert.notEqual(f.unit('a'), f.unit('b'))
   assert.ok(f.matches().items[0].reasons.includes('ambiguous'))
 })
+
+test('station filters respect walking times on each side of a pair, including secondary stations', (t) => {
+  const f = fixture(t)
+  f.capture('a', 210000, first, {
+    routes: [
+      { station: '五反田', line: 'JR山手線', walk: 4 },
+      { station: '大崎', line: 'りんかい線', walk: 11 },
+    ],
+  })
+  f.capture('b', 220000, first, { station: '五反田', walk: 4 })
+  const result = f.matches('stations=大崎&maxWalk=11')
+  assert.equal(result.total, 1)
+  assert.deepEqual(result.stations.sort(), ['五反田', '大崎'].sort())
+  assert.equal(f.matches('stations=大崎&maxWalk=10').total, 0)
+  assert.equal(f.matches('stations=大崎,五反田&maxWalk=4').total, 1)
+})

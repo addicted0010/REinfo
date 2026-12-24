@@ -1,0 +1,238 @@
+.pf-station {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pf-fields .pf-station button {
+  padding: 0 10px;
+  height: 42px;
+  gap: 8px;
+}
+.pf-fields .pf-station button:first-child {
+  flex: 1;
+  color: var(--primary);
+  background: #eef8f4;
+  border-color: #c8e5d9;
+  text-align: left;
+}
+.pf-fields .pf-station button:first-child:hover {
+  border-color: #75ae99;
+}
+.pf-station strong {
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.pf-station span {
+  flex: 1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  text-align: right;
+  white-space: nowrap;
+}
+.rail-picker {
+  display: flex;
+  flex-direction: column;
+  height: min(740px, calc(100dvh - 38px));
+}
+.rail-picker header {
+  padding: 12px 20px 12px 10px;
+}
+.rail-picker header > span,
+.rail-hint,
+.rail-none {
+  color: var(--quiet);
+  font-size: 12px;
+}
+.rail-search {
+  margin: 12px 16px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  background: var(--mist);
+  padding: 0 12px;
+  height: 41px;
+  gap: 8px;
+  border: 1px solid var(--edge);
+  color: var(--quiet);
+  border-radius: 9px;
+}
+.rail-search:focus-within {
+  border-color: var(--primary);
+}
+.rail-search input {
+  flex: 1;
+  color: var(--ink);
+  outline: none;
+  background: transparent;
+  border: none;
+}
+.rail-chosen {
+  padding: 0 16px 10px;
+  display: flex;
+  gap: 6px;
+  flex: none;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.rail-chosen button {
+  display: inline-flex;
+  background: var(--mint);
+  color: var(--primary);
+  border-radius: 8px;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  flex: none;
+  font-size: 13px;
+}
+.rail-none,
+.rail-columns {
+  min-height: 0;
+  flex: 1;
+  border-block: 1px solid var(--edge);
+  display: grid;
+}
+.rail-none {
+  place-items: center;
+}
+.rail-columns {
+  grid-template-columns: minmax(0, 43%) minmax(0, 57%);
+  grid-template-rows: minmax(0, 1fr);
+}
+.rail-lines,
+.rail-stops {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.rail-lines {
+  background: var(--mist);
+  border-right: 1px solid var(--edge);
+}
+.rail-columns button {
+  width: 100%;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  font-size: 14px;
+  min-height: 46px;
+  padding: 10px 16px;
+  border-bottom: 1px solid #e8eeec;
+  overflow-wrap: anywhere;
+  outline-offset: -2px;
+}
+.rail-columns span {
+  flex: 1;
+}
+.rail-columns i,
+.rail-columns b {
+  flex: none;
+}
+.rail-lines i {
+  width: 5px;
+  height: 22px;
+  border-radius: 3px;
+}
+.rail-lines button {
+  padding-inline: 13px;
+}
+.rail-lines b {
+  border-radius: 10px;
+  padding: 0 5px;
+  min-width: 17px;
+  line-height: 17px;
+  text-align: center;
+  font-size: 11px;
+  background: var(--mint);
+  color: var(--primary);
+}
+.rail-lines [aria-pressed='true'] {
+  background: white;
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: 3px 0 0 var(--primary) inset;
+}
+.rail-columns .rail-all {
+  color: var(--primary);
+  font-size: 13px;
+  position: sticky;
+  top: 0;
+  background: white;
+  z-index: 1;
+}
+.rail-all span {
+  color: var(--quiet);
+  font-size: 12px;
+}
+.rail-stop i {
+  border: 3px solid;
+  border-radius: 50%;
+  height: 12px;
+  width: 12px;
+}
+.rail-stop b {
+  border: 1px solid #b6c5c2;
+  border-radius: 5px;
+  width: 19px;
+  height: 19px;
+  display: grid;
+  place-items: center;
+}
+.rail-stop[aria-checked='true'] {
+  color: var(--primary);
+  background: #eff9f6;
+  font-weight: 600;
+}
+.rail-stop[aria-checked='true'] b {
+  color: white;
+  border-color: var(--primary);
+  background: var(--primary);
+}
+@media (hover: hover) {
+  .rail-columns button:hover {
+    background: var(--mint);
+  }
+}
+.rail-hint {
+  padding: 10px 18px;
+}
+@media (max-width: 540px) {
+  .rail-picker {
+    height: min(760px, calc(100dvh - 12px));
+  }
+  .rail-search input {
+    font-size: 16px;
+  }
+  .rail-columns button {
+    font-size: 13px;
+    padding-inline: 10px;
+    gap: 7px;
+  }
+  .rail-picker header {
+    padding: 10px 15px 10px 7px;
+  }
+  .rail-stops .rail-all {
+    font-size: 12px;
+  }
+  .rail-lines button {
+    padding-inline: 10px 7px;
+  }
+}
+@media (max-height: 510px) {
+  .rail-picker {
+    height: calc(100dvh - 10px);
+  }
+  .rail-picker header,
+  .rail-picker footer {
+    padding-block: 3px;
+  }
+  .rail-hint,
+  .rail-chosen {
+    display: none;
+  }
+  .rail-search {
+    margin-block: 5px;
+    height: 36px;
+  }
+}

@@ -2,6 +2,7 @@ import { load } from 'cheerio/slim'
 import type { Candidate, MediaKind } from '../src/types.ts'
 import type { TowerWard } from './sale-source.ts'
 import { rentalFeeYen } from './rental-source.ts'
+import { walkingAccess, type WalkingRoute } from './model.ts'
 
 const wards = { minato: '港区', shinagawa: '品川区' }
 const origin = 'https://suumo.jp'
@@ -19,26 +20,22 @@ const clean = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').trim()
 const compact = (s: string) => clean(s).replaceAll(' ', '')
 const areaOf = (text: string) => Number(/^(\d+(?:\.\d+)?)m2/.exec(compact(text))?.[1]) || null
 
-function closestStation(routes: string[]) {
-  let station = ''
-  let walk: number | null = null
+function stationAccess(routes: string[]) {
+  const walks: WalkingRoute[] = []
   for (const text of routes) {
     for (const route of text.normalize('NFKC').split(/(?<=分)[\s、,;]+(?=[^/「」\s]+[\/「])/)) {
       const line = compact(route)
       if (/バス|停歩|停留所|乗車|自転車|bus/i.test(line)) continue
       // A slash without 駅 can denote a bus stop (e.g. 都営 品97/墓地下).
       const match =
-        /^[^/「」]*\/([^/「」]+)駅(?:徒歩|歩)(\d+)分$/.exec(line) ||
-        /^[^/「」]*「([^「」]+?)駅?」(?:徒歩|歩)(\d+)分$/.exec(line)
+        /^([^/「」]*)\/([^/「」]+)駅(?:徒歩|歩)(\d+)分$/.exec(line) ||
+        /^([^/「」]*)「([^「」]+?)駅?」(?:徒歩|歩)(\d+)分$/.exec(line)
       if (!match) continue
-      const minutes = Number(match[2])
-      if (minutes <= 1440 && (walk == null || minutes < walk)) {
-        station = match[1]
-        walk = minutes
-      }
+      const walk = Number(match[3])
+      if (walk <= 1440) walks.push({ line: match[1], station: match[2], walk })
     }
   }
-  return { station, walk }
+  return walkingAccess(walks)
 }
 
 function rentalAge(text: string) {
@@ -96,7 +93,7 @@ export function suumoPage(html: string, area: TowerWard, kind: Kind, today: stri
   const add = (
     input: Omit<Capture, 'history' | 'kind' | 'source' | 'walk' | 'station' | 'direction'>,
     yen: number,
-    access: ReturnType<typeof closestStation>,
+    access: ReturnType<typeof stationAccess>,
   ) => {
     if (
       !input.address.startsWith('東京都' + wards[area]) ||
@@ -122,7 +119,7 @@ export function suumoPage(html: string, area: TowerWard, kind: Kind, today: stri
       const ad = $(box)
       const address = clean(ad.find('.cassetteitem_detail-col1').text())
       const building = clean(ad.find('.cassetteitem_content-title').text())
-      const access = closestStation(
+      const access = stationAccess(
         ad
           .find('.cassetteitem_detail-text')
           .toArray()
@@ -222,7 +219,7 @@ export function suumoPage(html: string, area: TowerWard, kind: Kind, today: stri
           images,
         },
         amount(get('販売価格')),
-        closestStation(routes),
+        stationAccess(routes),
       )
     }
   }

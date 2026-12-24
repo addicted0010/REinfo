@@ -1,3 +1,5 @@
+import { selectedRoute } from './transit'
+import type { PropertyFilters } from './property-filters'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
@@ -9,6 +11,7 @@ import areas from '../data/wardGeo.json'
 import './map-extra.css'
 
 interface Props {
+  filters: PropertyFilters
   listings: Listing[]
   selected?: Listing
   onSelect: (id: string | null) => void
@@ -108,11 +111,12 @@ function clustersFor(map: L.Map, groups: Group[], selected?: Group) {
 
 const pageSize = 16
 function LocationPopup({
+  filters,
   group,
   selected,
   onSelect,
   onDetail,
-}: Pick<Props, 'onDetail' | 'onSelect'> & { group: Group; selected: Listing }) {
+}: Pick<Props, 'onDetail' | 'onSelect' | 'filters'> & { group: Group; selected: Listing }) {
   const { t } = useI18n()
   const [building, choose] = useState('')
   const [index, move] = useState(0)
@@ -192,6 +196,7 @@ function LocationPopup({
         {filtered.slice(page * pageSize, (page + 1) * pageSize).map((l) => {
           const q = last(l.history)
           const age = ageLabel(l, t)
+          const { station, walk } = selectedRoute(l, filters) ?? l
           return (
             <button className="popup-row" onClick={() => onDetail(l)} key={l.id}>
               {many && <strong>{l.building}</strong>}
@@ -200,9 +205,13 @@ function LocationPopup({
                   {l.kind === 'sale' ? t('出售', '売買') : t('出租', '賃貸')}　
                   {l.floor && l.floor + t('楼', '階')} {l.room && '#' + l.room} {l.layout}{' '}
                   {l.area && l.area + ' ㎡'}
-                  {(l.walk != null || age) && (
+                  {(station || walk != null || age) && (
                     <small>
-                      {[l.walk != null && t('步行 ' + l.walk + ' 分钟', '徒歩' + l.walk + '分'), age]
+                      {[
+                        station && station + t('站', '駅'),
+                        walk != null && t('步行 ' + walk + ' 分钟', '徒歩' + walk + '分'),
+                        age,
+                      ]
                         .filter(Boolean)
                         .join(' · ')}
                     </small>
@@ -225,7 +234,7 @@ function LocationPopup({
   )
 }
 
-export default function MapView({ listings, selected, onSelect, onDetail }: Props) {
+export default function MapView({ filters, listings, selected, onSelect, onDetail }: Props) {
   const { t, lang } = useI18n()
   const host = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
@@ -406,6 +415,7 @@ export default function MapView({ listings, selected, onSelect, onDetail }: Prop
       )}
       {selectedGroup && selected && (
         <LocationPopup
+          filters={filters}
           key={selected.id}
           group={selectedGroup}
           selected={selected}

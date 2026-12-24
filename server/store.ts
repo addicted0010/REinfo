@@ -15,6 +15,7 @@ import {
   imageType,
   listing,
   observation,
+  walkingAccess,
   type Details,
   type MediaKind,
   type Observation,
@@ -35,21 +36,35 @@ function compatible(a: Details, b: Details) {
 
 // Use the portal's observed age as a pair with its date. Never derive an
 // exact completion month from it or combine different stations and times.
-function supplementSuumo(current: Details, incoming: Details, day: string) {
+function supplementDaily(current: Details, incoming: Details, day: string, fresh: boolean) {
   if (
-    current.source !== 'SUUMO' ||
-    incoming.source !== 'SUUMO' ||
+    current.source !== incoming.source ||
     current.url !== incoming.url ||
     current.address !== incoming.address
   )
     return false
   let changed = false
-  if (incoming.ageYears != null && incoming.ageAsOf === day && (!current.ageAsOf || current.ageAsOf < day)) {
+  if (
+    incoming.source === 'SUUMO' &&
+    incoming.ageYears != null &&
+    incoming.ageAsOf === day &&
+    (!current.ageAsOf || current.ageAsOf < day)
+  ) {
     current.ageYears = incoming.ageYears
     current.ageAsOf = day
     changed = true
   }
-  if (
+  // One ad can appear on multiple pages with different walks. Merge verified
+  // observations for the same day only. A new day starts a fresh set of routes.
+  if (incoming.routes?.length) {
+    const routes = fresh ? incoming.routes : [...(current.routes ?? []), ...incoming.routes]
+    const next = walkingAccess(routes)
+    if (JSON.stringify(next.routes) !== JSON.stringify(current.routes)) {
+      Object.assign(current, next)
+      changed = true
+    }
+  } else if (
+    !current.routes?.length &&
     incoming.station &&
     incoming.walk != null &&
     (current.walk == null ||
@@ -171,20 +186,22 @@ export class Store {
     return this.write(() => {
       const existing = this.db
         .prepare(`SELECT details,o.yen FROM listings l JOIN observations o ON o.listing_id=l.id
-        WHERE l.id=? AND o.date=? AND o.origin='daily'`)
+        WHERE l.id=? AND o.date=? AND o.origin='daily'
+        AND NOT EXISTS (SELECT 1 FROM observations later
+                        WHERE later.listing_id=l.id AND later.origin='daily' AND later.date > o.date)`)
       const save = this.db.prepare('UPDATE listings SET details=? WHERE id=?')
-      let updated = 0
+      const updated = new Set<string>()
       for (const row of rows) {
         if (!row.id || row.source !== 'SUUMO' || row.history[0]?.date !== day) continue
         const stored = existing.get(row.id, day)
         if (!stored || stored.yen !== row.history[0].yen) continue
         const current = detailsOf(stored)
-        if (compatible(current, row) && supplementSuumo(current, row, day)) {
+        if (compatible(current, row) && supplementDaily(current, row, day, false)) {
           save.run(JSON.stringify(current), row.id)
-          updated++
+          updated.add(row.id)
         }
       }
-      return updated
+      return updated.size
     })
   }
   backfillTerms(day: string, rows: Capture[]) {
@@ -518,11 +535,20 @@ export class Store {
         .run(id, JSON.stringify(details), Number(mode === 'manual'))
     } else {
       const merged = detailsOf(current)
-      const dailySuumo = mode === 'daily' && merged.source === 'SUUMO' && details.source === 'SUUMO'
-      if (dailySuumo) changed = supplementSuumo(merged, details, history[0].date)
+      const dailyAccess = mode === 'daily' && ['SUUMO', '三井のリハウス'].includes(details.source)
+      if (dailyAccess) {
+        const latest = this.db
+          .prepare(
+            "SELECT date FROM observations WHERE listing_id=? AND origin='daily' ORDER BY date DESC LIMIT 1",
+          )
+          .get(id)
+        const day = history[0].date
+        if (!latest || String(latest.date) <= day)
+          changed = supplementDaily(merged, details, day, !latest || String(latest.date) < day)
+      }
       // A refreshed catalog must not overwrite user edits with missing fields.
       for (const [key, value] of Object.entries(details)) {
-        if (dailySuumo && ['ageYears', 'ageAsOf', 'station', 'walk'].includes(key)) continue
+        if (dailyAccess && ['ageYears', 'ageAsOf', 'station', 'walk', 'routes'].includes(key)) continue
         const old = merged[key as keyof Details]
         if (value == null || value === '' || (old != null && old !== '')) continue
         Object.assign(merged, { [key]: value })
