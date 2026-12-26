@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { AlertCircle, ChevronRight, Clock3, Images, RefreshCw } from 'lucide-react'
 import { useI18n } from './i18n'
 import { api, fmt, now } from './utils'
+import CollectionSettings from './CollectionSettings'
+import { activeSources, type CollectionSettings as Settings } from './collection-settings'
 import './collection.css'
 
 type Segment = { source: string; ward: string; kind: 'sale' | 'rent' | 'condo' | 'house' }
@@ -43,6 +45,8 @@ type DetailQueue = {
 type Report = {
   day: string
   running: boolean
+  settings: Settings
+  runningSettings?: Settings
   dbBytes: number
   units: { ward: string; kind: string; ads: number; units: number; median: number }[]
   groups: Group[]
@@ -73,12 +77,17 @@ function tokyo(value: string) {
   return Number.isFinite(instant.getTime()) ? clock.format(instant) : '—'
 }
 
-function DetailProgress({ detail }: { detail: DetailQueue }) {
+function DetailProgress({ detail, shortList }: { detail: DetailQueue; shortList: boolean }) {
   const { t } = useI18n()
   const { day, tried, limit, unseen, shinagawa, minato, sampleDays, avgNew, estimateDays } = detail
   function forecast() {
     if (!unseen) return t('本轮挂牌已全部核对。', '掲載物件の初回確認が完了しました。')
     if (limit <= 0) return t('详情核对已暂停。', '詳細の確認は休止中です。')
+    if (shortList)
+      return t(
+        '当前列表上限低于最近所需的页数，列表采集不完整时会跳过详情核对。',
+        '一覧の上限が直近の必要ページ数を下回っています。一覧をすべて取得できない場合は詳細の確認をスキップします。',
+      )
     if (avgNew == null) {
       const days = fmt(Math.ceil(unseen / limit), 0)
       return t(
@@ -106,9 +115,12 @@ function DetailProgress({ detail }: { detail: DetailQueue }) {
       <div className="between capture-heading">
         <h2>SUUMO · {t('二手公寓详情', '中古マンション詳細')}</h2>
         <span className="muted">
-          {t('本批次已用 / 每日上限', '今回の使用数 / 1日の上限')}{' '}
+          {limit
+            ? t('本批次已用 / 每日上限', '今回の使用数 / 1日の上限')
+            : t('已暂停 · 本批次已用', '休止中・今回の使用数')}{' '}
           <strong>
-            {fmt(tried, 0)} / {fmt(limit, 0)}
+            {fmt(tried, 0)}
+            {limit > 0 && ' / ' + fmt(limit, 0)}
           </strong>{' '}
           {t('页', 'ページ')}
         </span>
@@ -160,9 +172,10 @@ function ImageQueueDay({ daily }: { daily: DailyMedia }) {
           <time dateTime={day}>{day}</time> · {t('图片任务', '画像処理')}
         </span>
         <span>
-          {t('已用 / 每日配额', '使用数 / 1日の上限')}{' '}
+          {limit ? t('已用 / 每日配额', '使用数 / 1日の上限') : t('已暂停 · 已用', '休止中・使用数')}{' '}
           <strong>
-            {fmt(attempted, 0)} / {fmt(limit, 0)}
+            {fmt(attempted, 0)}
+            {limit > 0 && ' / ' + fmt(limit, 0)}
           </strong>
         </span>
       </div>
@@ -233,7 +246,9 @@ export default function Collection({
       try {
         const next = await api<Report>('collection')
         if (active) {
-          setData(next)
+          setData((previous) =>
+            previous && previous.settings.revision > next.settings.revision ? previous : next,
+          )
           fail(false)
         }
       } catch {
@@ -277,7 +292,14 @@ export default function Collection({
                 ? t('二手公寓详情', '中古マンション詳細')
                 : value
   const today = now()
+  const effective = data?.runningSettings ?? data?.settings
+  const salePages = Math.max(
+    0,
+    ...(data?.groups ?? []).filter((g) => g.source === 'SUUMO' && g.kind === 'sale').map((g) => g.total),
+  )
+  const paused = effective && !activeSources(effective).count
   const stale =
+    !paused &&
     data?.day &&
     (new Date(today).getTime() - new Date(data.day).getTime()) / 86400000 >
       (clock.format(new Date()).slice(-5) < '06:15' ? 1 : 0)
@@ -286,7 +308,9 @@ export default function Collection({
       <div className="between capture-tools">
         <span className="row">
           <Clock3 size={16} />
-          {t('东京时间每天 06:15 开始 · 每分钟刷新', '毎日 06:15 開始（日本時間）・毎分更新')}
+          {paused
+            ? t('自动采集已暂停 · 每分钟刷新', '自動収集を休止中・毎分更新')
+            : t('东京时间每天 06:15 开始 · 每分钟刷新', '毎日 06:15 開始（日本時間）・毎分更新')}
         </span>
         <button className="icon-text" disabled={busy} onClick={() => refresh((v) => v + 1)}>
           <RefreshCw size={15} />
@@ -301,6 +325,18 @@ export default function Collection({
       {!data && busy && <div className="no-hit">{t('读取中…', '読み込み中…')}</div>}
       {data && (
         <>
+          <CollectionSettings
+            settings={data.settings}
+            runningSettings={data.runningSettings}
+            salePages={salePages}
+            onSaved={(settings) => {
+              setData((current) =>
+                current && current.settings.revision < settings.revision ? { ...current, settings } : current,
+              )
+              refresh((v) => v + 1)
+            }}
+            refresh={() => refresh((v) => v + 1)}
+          />
           {(stale || data.pauses.length > 0 || data.errors.length > 0) && (
             <div className="capture-alert">
               <strong className="row">
@@ -463,7 +499,12 @@ export default function Collection({
               ))}
             </section>
           )}
-          {data.detail?.day && <DetailProgress detail={data.detail} />}
+          {data.detail?.day && (
+            <DetailProgress
+              detail={data.detail}
+              shortList={salePages > (data.runningSettings ?? data.settings).listLimit}
+            />
+          )}
           {media && (
             <section className="panel capture-media">
               <h2 className="row">
@@ -488,8 +529,8 @@ export default function Collection({
               </dl>
               <p className="muted">
                 {t(
-                  '自动采集每条 SUUMO 档案最多保存 1 张户型图和 5 张照片，图片请求至少间隔 7 秒。',
-                  'SUUMO の自動収集では1件につき間取り図1枚と写真5枚までを7秒以上の間隔で取得します。',
+                  `自动采集每条 SUUMO 档案最多保存 1 张户型图和 5 张照片，图片请求至少间隔 ${effective?.imageSeconds} 秒。`,
+                  `SUUMO の自動収集では1件につき間取り図1枚と写真5枚までを${effective?.imageSeconds}秒以上の間隔で取得します。`,
                 )}
               </p>
               <p className="muted">

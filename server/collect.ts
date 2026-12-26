@@ -11,10 +11,10 @@ import { suumoPage, suumoUrl } from './suumo.ts'
 import { collectRent } from './rental-source.ts'
 import { collectSale, collectTowerRent, towerAsOf } from './sale-source.ts'
 import { imageBatchSize, type Batch } from './collection-schema.ts'
+import { activeSources } from '../src/collection-settings.ts'
 const dir = process.env.REINFO_DATA_DIR || defaultDataDir
 const wards = ['shinagawa', 'minato'] as const
 const kinds = ['rent', 'sale'] as const
-const maxPages = 250
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'unavailable')
 export async function compress(bytes: Buffer, plan: boolean) {
   const picture = sharp(bytes, { limitInputPixels: 25_000_000, failOn: 'error' })
@@ -33,15 +33,19 @@ export async function compress(bytes: Buffer, plan: boolean) {
     .toBuffer()
 }
 
-export async function run(root = dir) {
+export async function run(root = dir, catalog = resolve(import.meta.dirname, '../data')) {
   const guard = storage(root)
-  const store = new Store(root, resolve(import.meta.dirname, '../data'))
+  const store = new Store(root, catalog)
   const day = tokyoDay()
-  if (!store.claim('daily')) {
+  // A saved edit takes effect at the next run. Share one snapshot across
+  // the source selection, request pacing, list pagination and media queues.
+  const settings = store.settings()
+  const active = activeSources(settings)
+  if (!active.count || !store.claim('daily', settings)) {
     store.close()
     return
   }
-  const reader = new PublicReader(store)
+  const reader = new PublicReader(store, settings)
   const check = () => {
     guard.check()
     if (day !== tokyoDay()) throw Error('Tokyo calendar day changed')
@@ -64,6 +68,7 @@ export async function run(root = dir) {
   async function towers() {
     for (const ward of wards)
       for (const kind of kinds) {
+        if (!(kind === 'sale' ? active.towersSale : active.towersRent)) continue
         const b = scope('TOWERS.SELECT', ward, kind)
         if (store.done(b)) continue
         try {
@@ -86,6 +91,7 @@ export async function run(root = dir) {
       }
   }
   async function rehouse() {
+    if (!active.rehouse) return
     for (const ward of wards) {
       const b = scope('三井のリハウス', ward, 'rent')
       if (store.done(b)) continue
@@ -100,8 +106,11 @@ export async function run(root = dir) {
     }
   }
   async function suumo() {
+    const maxPages = settings.listLimit
+    const selected = (['condo', 'house', ...kinds] as const).filter((kind) => active[kind])
+    if (!selected.length) return
     const scopes = wards.flatMap((ward) =>
-      (['condo', 'house', ...kinds] as const).map((kind) => ({
+      selected.map((kind) => ({
         ward,
         kind,
         b: scope('SUUMO', ward, kind),
@@ -144,7 +153,6 @@ export async function run(root = dir) {
               log(b.source, s.ward, s.kind, page, b.total, store.capture(b, result.rows))
             }
           })
-          if (page >= maxPages && b.total > page) fail(b, Error('daily page limit'))
         } catch (e) {
           s.stop = true
           fail(b, e)
@@ -157,7 +165,7 @@ export async function run(root = dir) {
     const salesComplete = scopes
       .filter((s) => s.kind === 'sale')
       .every((s) => !s.stop && s.b.total <= maxPages)
-    if (salesComplete && !store.paused('suumo.jp')) await salePages()
+    if (active.detailLimit && salesComplete && !store.paused('suumo.jp')) await salePages()
   }
   async function salePages() {
     const batch = scope('SUUMO', 'all', 'detail')
@@ -165,7 +173,7 @@ export async function run(root = dir) {
       missing = 0,
       failed = 0,
       consecutive = 0
-    const targets = store.detailWork(day)
+    const targets = store.detailWork(day, active.detailLimit)
     for (const target of targets) {
       check()
       try {
@@ -210,11 +218,12 @@ export async function run(root = dir) {
   }
   let browsing = true
   async function photos() {
+    if (!active.imageLimit) return
     const b = scope('SUUMO', 'all', 'media')
     const host = 'img01.suumo.com'
     let consecutive = 0
     for (;;) {
-      const batchSize = imageBatchSize(store.tried(day))
+      const batchSize = imageBatchSize(store.tried(day), active.imageLimit)
       if (!batchSize || day !== tokyoDay()) return
       if (store.paused(host)) return
       check()
@@ -222,7 +231,7 @@ export async function run(root = dir) {
         fail(b, Error('300 GB media budget'))
         return
       }
-      const next = store.imageWork(day, batchSize)
+      const next = store.imageWork(day, batchSize, settings)
       if (!next.length) {
         if (!browsing) return
         // Later pages can add jobs even after the first batch drains.

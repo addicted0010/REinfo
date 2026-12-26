@@ -1,3 +1,5 @@
+import { activeSources, type CollectionSettings } from '../src/collection-settings.ts'
+import { readSettings, saveSettings, settingsSchema } from './collection-settings.ts'
 import type { LeaseCosts } from '../src/types.ts'
 import { formatPageId } from '../src/listing-id.ts'
 import { planPixels, photoPixels } from './match-media.ts'
@@ -142,6 +144,7 @@ export class Store {
 
       `)
       collectionSchema(this.db)
+      settingsSchema(this.db)
       matchSchema(this.db)
       newBuildSchema(this.db)
       this.sync()
@@ -249,17 +252,35 @@ export class Store {
       return reviewMatch(this.db, input)
     })
   }
+  settings() {
+    this.check()
+    return readSettings(this.db)
+  }
+  saveSettings(input: unknown) {
+    this.check()
+    return saveSettings(this.db, input)
+  }
   status() {
     this.check()
     const pages = Number(this.db.prepare('PRAGMA page_count').get()?.page_count)
     const pageBytes = Number(this.db.prepare('PRAGMA page_size').get()?.page_size)
     this.sync()
-    const current = report(this.db)
+    const settings = this.settings()
+    const running = this.running()
+    const captured =
+      running && this.db.prepare("SELECT settings FROM capture_config WHERE name='daily'").get()
+    const runningSettings: CollectionSettings | undefined = captured
+      ? JSON.parse(String(captured.settings))
+      : undefined
+    const active = activeSources(runningSettings ?? settings)
+    const current = report(this.db, active.imageLimit)
     return {
       ...current,
-      detail: detailProgress(this.db),
+      detail: detailProgress(this.db, active.detailLimit),
       units: unitTotals(this.db, String(current.day)),
-      running: this.running(),
+      running,
+      settings,
+      runningSettings,
       dbBytes: pages * pageBytes,
     }
   }
@@ -326,7 +347,7 @@ export class Store {
   pause(host: string, reason: string, until: number) {
     this.db.prepare('INSERT OR REPLACE INTO site_pause VALUES (?,?,?)').run(host, reason, until)
   }
-  claim(name: string) {
+  claim(name: string, settings?: CollectionSettings) {
     return this.write(() => {
       const old = this.db.prepare('SELECT pid FROM capture_lease WHERE name=?').get(name)
       if (old) {
@@ -338,6 +359,10 @@ export class Store {
         }
       }
       this.db.prepare('INSERT OR REPLACE INTO capture_lease VALUES(?,?,?)').run(name, process.pid, Date.now())
+      if (settings)
+        this.db
+          .prepare('INSERT INTO capture_config(name,settings) VALUES(?,?)')
+          .run(name, JSON.stringify(settings))
       return true
     })
   }
@@ -351,9 +376,9 @@ export class Store {
     this.check()
     return newBuildList(this.db)
   }
-  detailWork(day: string) {
+  detailWork(day: string, limit = activeSources(this.settings()).detailLimit) {
     this.check()
-    return detailWork(this.db, day)
+    return limit > 0 ? detailWork(this.db, day, limit) : []
   }
   saveSaleDetail(target: SaleTarget, day: string, html: string) {
     const parsed = saleDetail(html, target)
@@ -429,8 +454,13 @@ export class Store {
       return { seen, added, changed, ignored }
     })
   }
-  imageWork(day: string, limit: number) {
+  imageWork(day: string, limit: number, settings = this.settings()) {
     this.check()
+    const { rent, sale, imageLimit } = activeSources(settings)
+    if (!imageLimit || limit < 1) return []
+    // Keep queued media in place while its corresponding source is disabled.
+    const sourceFilter =
+      rent && sale ? '' : "AND json_extract(l.details,'$.kind')=" + (rent ? "'rent'" : "'sale'")
     return this.db
       .prepare(
         `WITH ready AS MATERIALIZED (
@@ -454,7 +484,7 @@ export class Store {
     SELECT j.listing_id,j.slot,j.url,j.kind FROM image_jobs j JOIN listings l ON l.id=j.listing_id
     LEFT JOIN sale_details d ON j.listing_id=d.listing_id
     LEFT JOIN focus f ON f.id=l.id LEFT JOIN (SELECT id,min(batch) batch FROM plans GROUP BY id) s ON s.id=CASE WHEN j.slot=0 THEN l.id END
-    WHERE j.state='pending' AND (j.attempted IS NULL OR j.attempted<?)
+    WHERE j.state='pending' AND (j.attempted IS NULL OR j.attempted<?) ${sourceFilter}
     ORDER BY (j.listing_id GLOB 'suumo-nc-*' AND d.state IS NULL),l.watch DESC,
       CASE WHEN f.priority IS NOT NULL AND j.url NOT LIKE '%_go.jpg' THEN 0
       WHEN s.id IS NOT NULL THEN 1 WHEN d.state='read' THEN 2 ELSE 3 END,

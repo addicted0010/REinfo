@@ -61,6 +61,9 @@ async function api(req: IncomingMessage, res: ServerResponse, store: Store, targ
   if (method === 'GET' && path === '/api/matches') return send(res, store.matches(target.searchParams))
   if (method === 'POST' && path === '/api/matches') return send(res, store.decide(await json(req)))
   if (method === 'GET' && path === '/api/collection') return send(res, store.status())
+  if (method === 'GET' && path === '/api/collection/settings') return send(res, store.settings())
+  if (method === 'PUT' && path === '/api/collection/settings')
+    return send(res, store.saveSettings(await json(req)))
   if (method === 'GET' && path === '/api/summary') {
     store.sync()
     const json = JSON.stringify(store.list(undefined, true))

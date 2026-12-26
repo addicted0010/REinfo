@@ -52,8 +52,9 @@ Start with the [source notes](design/sources.md) and check that your intended us
 
 - **SUUMO** covers rentals, resale condominiums, new condominiums, and new detached houses. **TOWERS.SELECT** covers tower rentals and sales. **三井のリハウス** covers rentals.
 - For **LIFULL HOME’S**, import a saved unit archive in HTML or enter observations manually.
-- Run `npm run collect` for a single pass. The local image budget is 6,000 attempts per Tokyo day. Compressed source pages are kept for up to 30 days.
-- After checking prices, the collector visits up to 540 SUUMO resale apartment detail pages per day, starting with saved properties. It checks the listing identity before filling in the floor, building height in floors, orientation, photos, and floor plan. A redirect to a building page does not establish that a unit has sold. The collection status page estimates time to the first check of every active ad using up to seven days of new listings. It excludes the initial import, retries and image downloads.
+- Open **Collection status → Collection settings** to choose automatic sources and listing types, set request intervals, and adjust SUUMO page and image limits. Changes apply to the next run. Set the daily detail or image limit to 0 to pause that work. Turning off a source preserves its history and queued images.
+- Run `npm run collect` for a single pass. The default local image budget is 6,000 attempts per Tokyo day. Compressed source pages are kept for up to 30 days.
+- By default, after checking prices the collector visits up to 540 SUUMO resale apartment detail pages per day, starting with saved properties. It checks the listing identity before filling in the floor, building height in floors, orientation, photos, and floor plan. A redirect to a building page does not establish that a unit has sold. The collection status page estimates time to the first check of every active ad using up to seven days of new listings. It excludes the initial import, retries and image downloads.
 - On macOS, `npm run install-daily` installs a per-user LaunchAgent for **06:15 local time**. Use the Tokyo time zone, stay logged in, and keep storage available. After a reboot, start the web app again. See the [scheduler notes](design/architecture.md#每日采集) for details.
 
 ## Storage and access

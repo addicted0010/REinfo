@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { defaultSettings } from '../src/collection-settings.ts'
 
 // A local budget for image jobs in one Tokyo day. Shared URLs can fulfil
 // several jobs on the final request. Host pacing is set separately.
-export const dailyImageLimit = 6_000
+export const dailyImageLimit = defaultSettings.imageLimit
 
-export function imageBatchSize(attempted: number) {
-  return Math.min(60, Math.max(0, dailyImageLimit - attempted))
+export function imageBatchSize(attempted: number, limit = dailyImageLimit) {
+  return Math.min(60, Math.max(0, limit - attempted))
 }
 
 export type Batch = {
@@ -63,6 +64,10 @@ export function collectionSchema(db: DatabaseSync) {
   UNIQUE(listing_id,kind,digest)
  ) STRICT;
  CREATE TABLE IF NOT EXISTS capture_lease(name TEXT PRIMARY KEY,pid INTEGER,beat INTEGER) STRICT;
+ CREATE TABLE IF NOT EXISTS capture_config(
+  name TEXT PRIMARY KEY REFERENCES capture_lease(name) ON DELETE CASCADE,
+  settings TEXT NOT NULL CHECK(json_valid(settings))
+ ) STRICT;
  CREATE TABLE IF NOT EXISTS site_pause(host TEXT PRIMARY KEY,reason TEXT,until_ms INTEGER) STRICT;
  CREATE TABLE IF NOT EXISTS suumo_requests(
    id INTEGER PRIMARY KEY, day TEXT NOT NULL, started_ms INTEGER NOT NULL,
@@ -81,7 +86,7 @@ export function collectionSchema(db: DatabaseSync) {
  COMMIT;`)
   }
 }
-export function report(db: DatabaseSync) {
+export function report(db: DatabaseSync, imageLimit = dailyImageLimit) {
   const latest =
     db
       .prepare(
@@ -122,7 +127,7 @@ export function report(db: DatabaseSync) {
   const failed = Number(outcomes.failed)
   const daily = {
     day: mediaDay,
-    limit: dailyImageLimit,
+    limit: imageLimit,
     attempted: Number(outcomes.attempted),
     added,
     saved,

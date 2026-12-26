@@ -9,16 +9,11 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync, renameSync } from 'node:
 import { gzipSync } from 'node:zlib'
 import { join } from 'node:path'
 import type { Batch } from './collection-schema.ts'
+import { activeSources } from '../src/collection-settings.ts'
 
 const agent = 'REInfo/0.3 (personal property monitor)'
 class TransientError extends Error {}
 
-const gaps = new Map([
-  ['suumo.jp', 20000],
-  ['towers.select', 6000],
-  ['www.rehouse.co.jp', 6000],
-  ['img01.suumo.com', 7000],
-])
 export const tokyoDay = (at = new Date()) =>
   new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(at)
 export function expire(root: string, day: string) {
@@ -44,10 +39,18 @@ export function archive(root: string, b: Batch, html: string) {
 
 export class PublicReader {
   private store: Store
+  private gaps = new Map<string, number>()
   private rules = new Map<string, ReturnType<typeof robots>>()
   private next = new Map<string, number>()
-  constructor(store: Store) {
+  constructor(store: Store, settings = store.settings()) {
     this.store = store
+    const active = activeSources(settings)
+    // The map is also the host allowlist, checked before loading robots.txt.
+    if (active.rent || active.sale || active.condo || active.house)
+      this.gaps.set('suumo.jp', settings.pageSeconds * 1000)
+    if (active.imageLimit) this.gaps.set('img01.suumo.com', settings.imageSeconds * 1000)
+    if (active.towersRent || active.towersSale) this.gaps.set('towers.select', settings.towersSeconds * 1000)
+    if (active.rehouse) this.gaps.set('www.rehouse.co.jp', settings.rehouseSeconds * 1000)
     setDefaultAutoSelectFamilyAttemptTimeout(4000)
   }
 
@@ -62,7 +65,7 @@ export class PublicReader {
     if (refusal) throw Error(host + ' paused: ' + refusal)
     const ms = this.next.get(host) ?? 0
     if (ms > Date.now()) await timers.setTimeout(ms - Date.now())
-    const gap = Math.max(gaps.get(host)!, 1000 * (this.rules.get(host)?.getCrawlDelay('REInfo') || 0))
+    const gap = Math.max(this.gaps.get(host)!, 1000 * (this.rules.get(host)?.getCrawlDelay('REInfo') || 0))
     const started = Date.now()
     const kind = requestResource(u, resource)
     const id = kind && this.store.startRequest(tokyoDay(new Date(started)), started, kind, attempt)
@@ -209,7 +212,7 @@ export class PublicReader {
       u.port ||
       u.username ||
       u.password ||
-      !gaps.has(host) ||
+      !this.gaps.has(host) ||
       (image ? !validImage(raw) : host === 'img01.suumo.com')
     )
       throw Error('unsupported source')

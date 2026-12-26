@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { defaultSettings } from '../src/collection-settings.ts'
 import type { Details } from './model.ts'
 import type { saleDetail } from './sale-detail.ts'
 import type { ImageSource } from './suumo.ts'
 
 // The same reader handles lists and details serially. At 20 seconds apart
 // a full batch takes about three hours, longer if the host requires it.
-export const dailyDetailLimit = 540
+export const dailyDetailLimit = defaultSettings.detailLimit
 export type SaleTarget = Details & { id: string }
 
 function detailUsed(db: DatabaseSync, day: string) {
@@ -29,7 +30,7 @@ const dailySales = `
     WHERE o.origin='daily' AND o.date=? AND l.id GLOB 'suumo-nc-[0-9]*'
       AND json_extract(l.details,'$.source')='SUUMO' AND json_extract(l.details,'$.kind')='sale'`
 
-export function detailProgress(db: DatabaseSync) {
+export function detailProgress(db: DatabaseSync, limit = dailyDetailLimit) {
   // A partial crawl can look like a sudden drop in inventory. Wait for both
   // wards to reach their final page (the page count can change during a run).
   const days = db
@@ -54,7 +55,7 @@ export function detailProgress(db: DatabaseSync) {
   })
   const added = samples.reduce((sum, row) => sum + Number(row.added), 0)
   const sampleDays = samples.length
-  const capacity = dailyDetailLimit * sampleDays - added
+  const capacity = limit * sampleDays - added
   const row = db
     .prepare(
       `
@@ -74,7 +75,7 @@ export function detailProgress(db: DatabaseSync) {
     complete = Number(row.complete)
   return {
     day,
-    limit: dailyDetailLimit,
+    limit,
     tried: detailUsed(db, day),
     total,
     unseen,
@@ -88,7 +89,7 @@ export function detailProgress(db: DatabaseSync) {
   }
 }
 
-export function detailWork(db: DatabaseSync, day: string): SaleTarget[] {
+export function detailWork(db: DatabaseSync, day: string, limit = dailyDetailLimit): SaleTarget[] {
   const used = detailUsed(db, day)
   const rows = db
     .prepare(
@@ -100,7 +101,7 @@ export function detailWork(db: DatabaseSync, day: string): SaleTarget[] {
       l.rowid
     LIMIT ?`,
     )
-    .all(day, day, Math.max(0, dailyDetailLimit - used))
+    .all(day, day, Math.max(0, limit - used))
   return rows
     .map((r) => ({ ...JSON.parse(String(r.details)), id: String(r.id) }))
     .filter(
