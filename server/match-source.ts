@@ -29,8 +29,7 @@ export function inconsistent(a: HomeInfo, b: HomeInfo) {
   return (
     x.source === 'SUUMO' &&
     y.source === 'SUUMO' &&
-    x.kind === 'sale' &&
-    y.kind === 'sale' &&
+    x.kind === y.kind &&
     x.balconyArea != null &&
     y.balconyArea != null &&
     Math.abs(x.balconyArea - y.balconyArea) > 0.050001

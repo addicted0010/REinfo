@@ -51,6 +51,7 @@ type Report = {
   units: { ward: string; kind: string; ads: number; units: number; median: number }[]
   groups: Group[]
   errors: { source: string; ward: string; kind: string; message: string }[]
+  detailUsage: { day: string; limit: number; tried: number; rentTried: number; rentLimit: number }
   detail?: DetailQueue
   media: {
     links: number
@@ -77,12 +78,39 @@ function tokyo(value: string) {
   return Number.isFinite(instant.getTime()) ? clock.format(instant) : '—'
 }
 
+function DetailUsage({ usage }: { usage: Report['detailUsage'] }) {
+  const { t } = useI18n()
+  const { day, limit, tried, rentLimit, rentTried } = usage
+  const quota = (used: number, max: number) => (
+    <strong>
+      {fmt(used, 0)}
+      {max > 0 && ' / ' + fmt(max, 0)} {t('页', '件')}
+      {max === 0 && t(' · 已暂停', '・休止中')}
+    </strong>
+  )
+  return (
+    <div className="between capture-quota">
+      <span>
+        {day && day !== now() ? <time dateTime={day}>{day}</time> : t('今日', '本日')} · SUUMO{' '}
+        {t('详情共用额度', '詳細の共通枠')} {quota(tried, limit)}
+      </span>
+      <span>
+        {t('其中出租', 'うち賃貸')} {quota(rentTried, rentLimit)}
+      </span>
+    </div>
+  )
+}
+
 function DetailProgress({ detail, shortList }: { detail: DetailQueue; shortList: boolean }) {
   const { t } = useI18n()
   const { day, tried, limit, unseen, shinagawa, minato, sampleDays, avgNew, estimateDays } = detail
   function forecast() {
     if (!unseen) return t('本轮挂牌已全部核对。', '掲載物件の初回確認が完了しました。')
-    if (limit <= 0) return t('详情核对已暂停。', '詳細の確認は休止中です。')
+    if (limit <= 0)
+      return t(
+        '二手公寓暂无预计额度，暂不估算完成时间。',
+        '中古マンションの見込み枠がないため、完了予測は表示しません。',
+      )
     if (shortList)
       return t(
         '当前列表上限低于最近所需的页数，列表采集不完整时会跳过详情核对。',
@@ -91,22 +119,21 @@ function DetailProgress({ detail, shortList }: { detail: DetailQueue; shortList:
     if (avgNew == null) {
       const days = fmt(Math.ceil(unseen / limit), 0)
       return t(
-        `不计新增和重试，首轮核对至少还需 ${days} 天。估算日均新增尚需下一次完整采集。`,
-        `新着と再試行を除くと、初回確認には最短であと${days}日かかります。新着の集計には次回の全件収集が必要です。`,
+        `按预计额度，不计新增和重试，首轮核对还需约 ${days} 天。估算日均新增尚需下一次完整采集。`,
+        `見込み枠を使うと、新着と再試行を除き初回確認にはあと約${days}日かかります。新着の集計には次回の全件収集が必要です。`,
       )
     }
     const rate = t(
       `根据最近 ${sampleDays} 天的完整记录，平均每天新增 ${fmt(avgNew, 1)} 条。`,
       `集計対象の${sampleDays}日間の新着は1日平均${fmt(avgNew, 1)}件です。`,
     )
-    if (avgNew >= limit)
-      return rate + t('按当前配额，积压不会减少。', '現在の上限では未確認件数は減りません。')
+    if (avgNew >= limit) return rate + t('按预计额度，积压不会减少。', '見込み枠では未確認件数は減りません。')
     if (estimateDays == null) return rate
     return (
       rate +
       t(
-        `按每天满额核对、扣除新增且不计重试，首轮还需约 ${fmt(estimateDays, 0)} 天。`,
-        `毎日上限まで確認すると、初回確認はあと約${fmt(estimateDays, 0)}日で完了する見込みです（新着を含み、再試行を除く）。`,
+        `按每日预计额度核对、扣除新增且不计重试，首轮还需约 ${fmt(estimateDays, 0)} 天。`,
+        `毎日の見込み枠を使うと、初回確認はあと約${fmt(estimateDays, 0)}日で完了する見込みです（新着を含み、再試行を除く）。`,
       )
     )
   }
@@ -116,8 +143,8 @@ function DetailProgress({ detail, shortList }: { detail: DetailQueue; shortList:
         <h2>SUUMO · {t('二手公寓详情', '中古マンション詳細')}</h2>
         <span className="muted">
           {limit
-            ? t('本批次已用 / 每日上限', '今回の使用数 / 1日の上限')
-            : t('已暂停 · 本批次已用', '休止中・今回の使用数')}{' '}
+            ? t('本批次已用 / 每日预计额度', '今回の使用数 / 1日の見込み枠')
+            : t('本批次已用', '今回の使用数')}{' '}
           <strong>
             {fmt(tried, 0)}
             {limit > 0 && ' / ' + fmt(limit, 0)}
@@ -147,8 +174,8 @@ function DetailProgress({ detail, shortList }: { detail: DetailQueue; shortList:
         {day} {t('挂牌中待首次核对', '掲載分の初回確認待ち')} · 品川区 {fmt(shinagawa, 0)} · 港区{' '}
         {fmt(minato, 0)} ·{' '}
         {t(
-          '核对楼层、总层数、朝向，已关注房源优先。',
-          '所在階・建物階数・向きを確認します（お気に入り優先）。',
+          '核对楼层、总层数、朝向，已关注房源优先。出租未用完的额度可用于二手公寓。',
+          '所在階・建物階数・向きを確認します（お気に入り優先）。賃貸の未使用分は中古マンションに使えます。',
         )}
       </p>
       <p className="muted">{forecast()}</p>
@@ -290,7 +317,9 @@ export default function Collection({
               ? t('图片', '画像')
               : value === 'detail'
                 ? t('二手公寓详情', '中古マンション詳細')
-                : value
+                : value === 'rent-detail'
+                  ? t('出租详情', '賃貸詳細')
+                  : value
   const today = now()
   const effective = data?.runningSettings ?? data?.settings
   const salePages = Math.max(
@@ -337,6 +366,7 @@ export default function Collection({
             }}
             refresh={() => refresh((v) => v + 1)}
           />
+          {data.detailUsage && <DetailUsage usage={data.detailUsage} />}
           {(stale || data.pauses.length > 0 || data.errors.length > 0) && (
             <div className="capture-alert">
               <strong className="row">

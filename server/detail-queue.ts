@@ -9,19 +9,22 @@ import type { ImageSource } from './suumo.ts'
 export const dailyDetailLimit = defaultSettings.detailLimit
 export type SaleTarget = Details & { id: string }
 
-function detailUsed(db: DatabaseSync, day: string) {
-  // A timeout or access restriction consumes a request even without a parsed
-  // record. The old count still covers previous days without a request log.
-  return Number(
-    db
-      .prepare(
-        `SELECT max(
-    (SELECT count(*) FROM sale_details WHERE checked=? AND state!='archive'),
-    (SELECT count(*) FROM suumo_requests WHERE day=? AND resource='detail')
-  ) n`,
-      )
-      .get(day, day)!.n,
-  )
+// Include failed requests even when the listing has no parsed details. The
+// per-market maximum also accounts for rows made before request logs existed.
+export function detailUsage(db: DatabaseSync, day: string) {
+  const r = db
+    .prepare(
+      `SELECT
+    max((SELECT count(*) FROM sale_details WHERE checked=? AND state!='archive'),
+        count(*) FILTER (WHERE rental=0)) sale,
+    max((SELECT count(*) FROM rent_details WHERE checked=?),
+        count(*) FILTER (WHERE rental=1)) rent
+    FROM suumo_requests WHERE day=? AND resource='detail'`,
+    )
+    .get(day, day, day)!
+  const saleTried = Number(r.sale),
+    rentTried = Number(r.rent)
+  return { day, saleTried, rentTried, tried: saleTried + rentTried }
 }
 
 const dailySales = `
@@ -76,7 +79,7 @@ export function detailProgress(db: DatabaseSync, limit = dailyDetailLimit) {
   return {
     day,
     limit,
-    tried: detailUsed(db, day),
+    tried: detailUsage(db, day).saleTried,
     total,
     unseen,
     complete,
@@ -90,7 +93,7 @@ export function detailProgress(db: DatabaseSync, limit = dailyDetailLimit) {
 }
 
 export function detailWork(db: DatabaseSync, day: string, limit = dailyDetailLimit): SaleTarget[] {
-  const used = detailUsed(db, day)
+  const used = detailUsage(db, day).tried
   const rows = db
     .prepare(
       `

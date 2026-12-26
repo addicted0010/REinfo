@@ -52,11 +52,26 @@ type Pair = {
   state: State
   at: string
 }
+type Evidence = {
+  groups: number
+  multi: number
+  missingPlan: number
+  missingPhoto: number
+  queued: number
+  planConflict: number
+  ambiguous: number
+  rent: number
+  missingDirection: number
+  reviewedRent: number
+  rentalAds: number
+  pendingImages: number
+}
 type Result = {
   counts: Record<State, number>
   priorityCount: number
   automaticCount: number
   suumo: { units: number; ads: number; multi: number }
+  evidence?: Evidence
   total: number
   items: Pair[]
   stations: string[]
@@ -73,6 +88,57 @@ type ReviewProps = Pick<Props, 'visit'> & {
   filters?: PropertyFilters
   decide: (action: Action | 'group', selection: Pair) => void
   saving: boolean
+}
+
+function EvidenceSummary({ data }: { data: Evidence }) {
+  const { t } = useI18n()
+  const metrics = [
+    [t('3 份及以上', '3件以上'), data.multi],
+    [t('缺户型图', '図面なし'), data.missingPlan],
+    [t('缺照片', '写真なし'), data.missingPhoto],
+    [t('户型图差异', '図面に差'), data.planConflict],
+  ] as const
+  return (
+    <section className="match-evidence" aria-label={t('优先核对组的资料情况', '優先確認グループの情報')}>
+      <dl>
+        {metrics.map(([name, value]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>
+              <strong>{fmt(value)}</strong> {t('组', '組')}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <p>
+        <span>{t('组内任一份缺项即计入，组数可重叠。', '1件でも不足がある組を集計。重複あり。')}</span>
+        {data.rentalAds > 0 && (
+          <span>
+            {t('已读出租详情', '賃貸詳細の取得数')} {fmt(data.reviewedRent)}/{fmt(data.rentalAds)}{' '}
+            {t('份', '件')}
+          </span>
+        )}
+        <span>
+          {t('待下载图片', '画像の取得待ち')} {fmt(data.pendingImages)} {t('项', '件')}
+        </span>
+      </p>
+    </section>
+  )
+}
+
+function MissingInfo({ listing }: { listing: Offer }) {
+  const { t } = useI18n()
+  const missing = [
+    !listing.media.some((m) => m.kind === 'plan') && t('户型图', '間取り図'),
+    !listing.media.some((m) => m.kind === 'photo') && t('照片', '写真'),
+    listing.floor == null && t('楼层', '所在階'),
+    listing.floors == null && t('总层数', '建物階数'),
+    !listing.direction && t('朝向', '方角'),
+    !listing.room && t('房号', '部屋番号'),
+  ].filter(Boolean)
+  if (!missing.length) return null
+  const fields = missing.join('、')
+  return <span className="match-missing">{t(`缺少${fields}`, `${fields}は未取得`)}</span>
 }
 
 function Gallery({ listing }: { listing: Listing }) {
@@ -152,6 +218,7 @@ function Review(props: ReviewProps) {
   const [a, b] = sides
   const link = pair.links?.find((p) => (p.a === a.id && p.b === b.id) || (p.a === b.id && p.b === a.id))
   const flagged = pair.links?.some((p) => p.reasons.some((code) => reviewReasons.has(code)))
+  const planConflict = pair.links?.some((p) => p.reasons.includes('planConflict'))
   const count = members.length
   return (
     <div className="match-review">
@@ -195,6 +262,7 @@ function Review(props: ReviewProps) {
                   {filters && !matchesProperty(l, filters) && (
                     <span>{t('未匹配筛选条件', '絞り込み対象外')}</span>
                   )}
+                  <MissingInfo listing={l} />
                 </div>
                 <div className="row">
                   {['A', 'B'].map((name, index) => (
@@ -232,10 +300,15 @@ function Review(props: ReviewProps) {
           <div className="match-concerns">
             <CircleAlert size={16} />
             <span>
-              {t(
-                '组内有资料差异或相同规格的其他候选，合并前请核对每份挂牌。',
-                '掲載情報の差異や同条件の別候補があります。統合前に各掲載をご確認ください。',
-              )}
+              {planConflict
+                ? t(
+                    '组内有户型图差异。补齐资料后若仍有冲突，系统不会自动合并整组。',
+                    '間取り図に差があります。情報を補っても矛盾が残る場合、グループ全体の自動統合は行いません。',
+                  )
+                : t(
+                    '组内有资料差异或相同规格的其他候选，合并前请核对每份挂牌。',
+                    '掲載情報の差異や同条件の別候補があります。統合前に各掲載をご確認ください。',
+                  )}
             </span>
           </div>
         )}
@@ -413,7 +486,15 @@ function ComparePair({ pair, filters, visit, decide, saving }: ReviewProps) {
       {!!concerns.length && (
         <div className="match-concerns">
           <CircleAlert size={16} />
-          <span>{concerns.map((code) => rules[code]).join('。')}</span>
+          <span>
+            {concerns.map((code) => rules[code]).join('。')}
+            {state === 'pending' &&
+              concerns.includes('planConflict') &&
+              t(
+                '。补齐资料后若仍有冲突，不会自动合并。',
+                '。追加情報の取得後も矛盾が残る場合、自動統合は行いません。',
+              )}
+          </span>
         </div>
       )}
       <div className="match-duo">
@@ -442,6 +523,7 @@ function ComparePair({ pair, filters, visit, decide, saving }: ReviewProps) {
                 )}
               </div>
             )}
+            {state === 'pending' && l.source === 'SUUMO' && <MissingInfo listing={l} />}
           </div>
         ))}
         {sides.map((l) => (
@@ -798,6 +880,11 @@ export default function Matches({ changed, visit, initial }: Props) {
           </small>
         </div>
       )}
+      {scope === 'suumo' &&
+        state === 'pending' &&
+        priority &&
+        result?.evidence &&
+        result.evidence.groups > 0 && <EvidenceSummary data={result.evidence} />}
       {state === 'confirmed' && (
         <div className="match-method" role="group" aria-label={t('合并方式', '統合方法')}>
           <span>{t('合并方式', '統合方法')}</span>

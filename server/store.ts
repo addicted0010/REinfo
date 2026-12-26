@@ -10,7 +10,10 @@ import { matchSchema, reviewMatch, syncMatches, matchPage, unitTotals } from './
 import { collectionSchema, report, type Batch, type JobImage } from './collection-schema.ts'
 import type { RequestResource, RequestResult } from './request-log.ts'
 import type { Capture } from './suumo.ts'
-import { detailProgress, detailWork, saveDetail, type SaleTarget } from './detail-queue.ts'
+import { rentDetail } from './rent-detail.ts'
+import { rentWork, saveRent, type RentTarget } from './rent-queue.ts'
+import { priorityListings } from './match-page.ts'
+import { detailProgress, detailUsage, detailWork, saveDetail, type SaleTarget } from './detail-queue.ts'
 import { saleDetail } from './sale-detail.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -274,9 +277,15 @@ export class Store {
       : undefined
     const active = activeSources(runningSettings ?? settings)
     const current = report(this.db, active.imageLimit)
+    const day = String(current.day)
+    const usage = detailUsage(this.db, day)
+    const reserved =
+      usage.rentTried + rentWork(this.db, day, active.detailLimit, active.rentDetailLimit).length
+    const saleLimit = active.sale ? Math.max(0, active.detailLimit - reserved) : 0
     return {
       ...current,
-      detail: detailProgress(this.db, active.detailLimit),
+      detailUsage: { ...usage, limit: active.detailLimit, rentLimit: active.rentDetailLimit },
+      detail: detailProgress(this.db, saleLimit),
       units: unitTotals(this.db, String(current.day)),
       running,
       settings,
@@ -312,15 +321,25 @@ export class Store {
       .prepare('INSERT OR REPLACE INTO collection_errors(day,source,ward,kind,message) VALUES (?,?,?,?,?)')
       .run(b.day, b.source, b.ward, b.kind, message.slice(0, 190))
   }
+  clearDetailNetworkError(b: Batch) {
+    this.check()
+    // The request ledger retains the actual failure after a later run connects.
+    this.db
+      .prepare(
+        `DELETE FROM collection_errors WHERE day=? AND source=? AND ward=? AND kind=?
+         AND message LIKE 'suumo.jp network %'`,
+      )
+      .run(b.day, b.source, b.ward, b.kind)
+  }
   pruneRequests(day: string) {
     this.check()
     this.db.prepare("DELETE FROM suumo_requests WHERE day<date(?,'-29 days')").run(day)
   }
-  startRequest(day: string, started: number, resource: RequestResource, attempt: number) {
+  startRequest(day: string, started: number, resource: RequestResource, attempt: number, rental = false) {
     this.check()
     return this.db
-      .prepare('INSERT INTO suumo_requests(day,started_ms,resource,attempt) VALUES(?,?,?,?)')
-      .run(day, started, resource, attempt).lastInsertRowid
+      .prepare('INSERT INTO suumo_requests(day,started_ms,resource,attempt,rental) VALUES(?,?,?,?,?)')
+      .run(day, started, resource, attempt, +rental).lastInsertRowid
   }
   finishRequest(id: number | bigint, result: RequestResult) {
     this.check()
@@ -376,8 +395,43 @@ export class Store {
     this.check()
     return newBuildList(this.db)
   }
-  detailWork(day: string, limit = activeSources(this.settings()).detailLimit) {
+  rentalListsComplete(day: string) {
     this.check()
+    return (
+      this.db
+        .prepare(
+          `SELECT ward FROM captures WHERE day=? AND source='SUUMO' AND kind='rent'
+     AND ward IN ('shinagawa','minato') GROUP BY ward
+     HAVING min(page)=1 AND count(*)=max(page) AND max(page>=total)`,
+        )
+        .all(day).length === 2
+    )
+  }
+  rentWork(day: string, settings = this.settings()) {
+    this.check()
+    const active = activeSources(settings)
+    return rentWork(this.db, day, active.detailLimit, active.rentDetailLimit)
+  }
+  saveRentDetail(target: RentTarget, day: string, html: string) {
+    const parsed = rentDetail(html, target)
+    return this.write(() => saveRent(this.db, target, day, parsed))
+  }
+  missRentDetail(id: string, day: string, state: 'missing' | 'failed') {
+    this.check()
+    this.db
+      .prepare(
+        `INSERT INTO rent_details VALUES(?,?,?)
+      ON CONFLICT(listing_id) DO UPDATE SET checked=excluded.checked,state=excluded.state
+      WHERE rent_details.state!='read'`,
+      )
+      .run(id, day, state)
+  }
+  detailWork(day: string, limit?: number) {
+    this.check()
+    if (limit == null) {
+      const active = activeSources(this.settings())
+      limit = active.sale ? active.detailLimit : 0
+    }
     return limit > 0 ? detailWork(this.db, day, limit) : []
   }
   saveSaleDetail(target: SaleTarget, day: string, html: string) {
@@ -463,15 +517,18 @@ export class Store {
       rent && sale ? '' : "AND json_extract(l.details,'$.kind')=" + (rent ? "'rent'" : "'sale'")
     return this.db
       .prepare(
-        `WITH ready AS MATERIALIZED (
+        `WITH priority_ids AS MATERIALIZED (
+      SELECT json_extract(value,'$[0]') id, json_extract(value,'$[1]') rank FROM json_each(?)
+    ), ready AS MATERIALIZED (
       SELECT p.rowid priority,p.a,p.b,
         json_extract(x.details,'$.source')=json_extract(y.details,'$.source') same_source
       FROM match_pairs p JOIN listings x ON x.id=p.a JOIN listings y ON y.id=p.b WHERE p.state='pending'
       AND EXISTS (SELECT 1 FROM image_jobs WHERE listing_id=p.a)
       AND EXISTS (SELECT 1 FROM image_jobs WHERE listing_id=p.b)
     ), focus AS (
-      SELECT id,min(priority) priority,max(same_source) same_source FROM (
-        SELECT a id,priority,same_source FROM ready UNION ALL SELECT b,priority,same_source FROM ready
+      SELECT id,min(priority) priority,max(same_source) same_source,min(rank) rank FROM (
+        SELECT a id,priority,same_source,NULL rank FROM ready UNION ALL SELECT b,priority,same_source,NULL FROM ready
+        UNION ALL SELECT id,NULL,1,rank FROM priority_ids
       )
       GROUP BY id
     ), possible AS (
@@ -491,13 +548,17 @@ export class Store {
     LEFT JOIN focus f ON f.id=l.id LEFT JOIN plans s ON s.id=CASE WHEN j.slot=0 THEN l.id END
     WHERE j.state='pending' AND (j.attempted IS NULL OR j.attempted<?) ${sourceFilter}
     ORDER BY (j.listing_id GLOB 'suumo-nc-*' AND d.state IS NULL),l.watch DESC,
+      CASE WHEN f.rank IS NOT NULL AND j.kind='plan' THEN 0
+           WHEN f.rank IS NOT NULL AND j.url NOT LIKE '%_go.jpg' THEN 1 ELSE 2 END,
+      CASE WHEN j.url NOT LIKE '%_go.jpg' THEN f.rank END,
+      CASE WHEN f.rank IS NOT NULL AND j.url NOT LIKE '%_go.jpg' THEN j.slot END,
       CASE WHEN f.same_source AND j.url NOT LIKE '%_go.jpg' THEN 0
       WHEN s.id IS NOT NULL THEN 1 WHEN f.priority IS NOT NULL AND j.url NOT LIKE '%_go.jpg' THEN 2
       WHEN d.state='read' THEN 3 ELSE 4 END,
       f.priority,s.batch,CASE WHEN f.priority IS NOT NULL THEN j.slot END,
       CASE WHEN j.slot=0 THEN j.rowid WHEN j.slot=1 THEN j.rowid*4 ELSE j.rowid*16 END,j.rowid LIMIT ?`,
       )
-      .all(day, limit) as unknown as JobImage[]
+      .all(priorityListings(this.db), day, limit) as unknown as JobImage[]
   }
   tried(day: string) {
     return Number(this.db.prepare('SELECT count(*) n FROM image_jobs WHERE attempted=?').get(day)?.n)

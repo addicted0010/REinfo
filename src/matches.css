@@ -62,6 +62,54 @@
   color: var(--primary);
   font-weight: 550;
 }
+.match-evidence {
+  display: flex;
+  align-items: center;
+  gap: 7px 20px;
+  padding: 10px 14px;
+  margin: 0 0 14px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: white;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.match-evidence dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  flex: 1;
+  margin: 0;
+}
+.match-evidence dl > div {
+  text-align: center;
+}
+.match-evidence dl > div + div {
+  border-left: 1px solid var(--edge);
+}
+.match-evidence dd {
+  margin: 0;
+}
+.match-evidence strong {
+  color: var(--ink);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.match-evidence p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  margin: 0;
+  line-height: 1.55;
+}
+.match-evidence p span:first-child {
+  flex-basis: 100%;
+}
+.match-missing {
+  display: block;
+  margin-top: 3px;
+  color: var(--quiet);
+  font-size: 12px;
+}
 .match-tools {
   flex-wrap: wrap;
   margin-bottom: 16px;
@@ -236,8 +284,11 @@
   color: var(--ink);
   font-size: 13px;
 }
-.match-member span:last-child {
+.match-member span + span {
   flex-basis: 100%;
+}
+.match-member .match-missing {
+  margin-top: 0;
 }
 .match-cluster li .row button {
   width: 36px;
@@ -458,6 +509,16 @@
   min-width: min(200px, 100%);
 }
 @container matches (max-width:780px) {
+  .match-evidence {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 6px;
+    margin-bottom: 10px;
+  }
+  .match-evidence p {
+    justify-content: center;
+    text-align: center;
+  }
   .match-work {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;

@@ -140,7 +140,7 @@ export default function CollectionSettings({
           (active.imageLimit ? fmt(active.imageLimit, 0) + t(' 张/天', ' 枚/日') : paused),
       ].join(' · ')
     : t('已暂停全部来源', 'すべての掲載元が休止中です')
-  const noImages = !values.suumo || (!values.suumoSale && !values.suumoRent)
+  const noOffers = !values.suumo || (!values.suumoSale && !values.suumoRent)
   return (
     <section className="panel capture-prefs">
       <h2>
@@ -227,33 +227,45 @@ export default function CollectionSettings({
             )
           })}
           <div className="pref-limits">
-            <h3>{t('SUUMO 每日采集', 'SUUMO の1日あたりの収集')}</h3>
-            <div className="pref-grid">
+            <div className="between pref-caption">
+              <h3>{t('SUUMO 每日采集', 'SUUMO の1日あたりの収集')}</h3>
               {numeric(
                 'listLimit',
                 t('每区每类列表上限', '区・種別ごとの一覧上限'),
                 t('页', 'ページ'),
                 !values.suumo,
+                'SUUMO',
               )}
+            </div>
+            <div className="pref-grid">
+              {numeric('detailLimit', t('详情总上限', '詳細の合計上限'), t('页', '件'), noOffers)}
               {numeric(
-                'detailLimit',
-                t('二手公寓详情上限', '中古マンション詳細上限'),
+                'rentDetailLimit',
+                t('其中出租详情上限', 'うち賃貸の上限'),
                 t('页', '件'),
-                !values.suumo || !values.suumoSale,
+                !values.suumo || !values.suumoRent || values.detailLimit === 0,
               )}
-              {numeric('imageLimit', t('图片下载上限', '画像取得上限'), t('张', '枚'), noImages)}
+              {numeric('imageLimit', t('图片下载上限', '画像取得上限'), t('张', '枚'), noOffers)}
               {numeric(
                 'imageSeconds',
                 t('图片间隔', '画像間隔'),
                 seconds,
-                noImages || values.imageLimit === 0,
+                noOffers || values.imageLimit === 0,
               )}
             </div>
             <p className="muted">
               {t(
-                '详情或图片上限填 0 可单独暂停。两区的二手公寓列表全部采完后，才开始核对详情。',
-                '詳細・画像の上限を 0 にすると個別に休止できます。両区の中古マンション一覧をすべて取得してから詳細を確認します。',
+                '优先补充疑似重复的在租挂牌。出租详情计入总额，取两个上限中的较小值，剩余额度可用于二手公寓。',
+                '重複の可能性がある募集中の賃貸物件を優先します。賃貸は合計枠に含まれ、両上限の小さい方まで取得します。残りは中古マンションに使えます。',
               )}
+              {!invalidForm &&
+                active.rent &&
+                Number(values.rentDetailLimit) > active.rentDetailLimit &&
+                t(
+                  `当前每天最多核对 ${fmt(active.rentDetailLimit, 0)} 页出租详情。`,
+                  `現在の設定では賃貸を1日最大${fmt(active.rentDetailLimit, 0)}件確認します。`,
+                )}
+              {t('详情或图片上限填 0 可暂停对应任务。', '詳細・画像は各上限を 0 にすると休止できます。')}
             </p>
           </div>
           {values.suumo &&
@@ -263,8 +275,8 @@ export default function CollectionSettings({
           values.listLimit < salePages ? (
             <p className="pref-warning">
               {t(
-                `最近的二手公寓列表单区最多有 ${salePages} 页。按当前上限可能无法采完，届时将跳过详情核对。`,
-                `直近の中古マンション一覧は1区あたり最大${salePages}ページです。上限内で全件を取得できない場合、詳細の確認をスキップします。`,
+                `最近的二手公寓列表单区最多有 ${salePages} 页。两区列表未采完时会跳过二手公寓详情核对。`,
+                `直近の中古マンション一覧は1区あたり最大${salePages}ページです。両区の一覧をすべて取得できない場合、中古マンションの詳細確認をスキップします。`,
               )}
             </p>
           ) : null}

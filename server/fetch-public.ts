@@ -68,7 +68,15 @@ export class PublicReader {
     const gap = Math.max(this.gaps.get(host)!, 1000 * (this.rules.get(host)?.getCrawlDelay('REInfo') || 0))
     const started = Date.now()
     const kind = requestResource(u, resource)
-    const id = kind && this.store.startRequest(tokyoDay(new Date(started)), started, kind, attempt)
+    const id =
+      kind &&
+      this.store.startRequest(
+        tokyoDay(new Date(started)),
+        started,
+        kind,
+        attempt,
+        kind === 'detail' && u.pathname.startsWith('/chintai/'),
+      )
     const result: RequestResult = {
       status: null,
       elapsedMs: 0,

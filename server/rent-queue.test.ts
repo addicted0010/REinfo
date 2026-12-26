@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import timers from 'node:timers/promises'
+import { Store } from './store.ts'
+import { run } from './collect.ts'
+import { tokyoDay } from './fetch-public.ts'
+import type { Capture } from './suumo.ts'
+import { DatabaseSync } from 'node:sqlite'
+
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'reinfo-proof-'))
+  const store = new Store(root, root)
+  const db = new DatabaseSync(join(root, 'db', 'reinfo.sqlite'))
+  const day = tokyoDay()
+  const ad = (n: number): Capture => ({
+    id: 'suumo-jnc-' + n,
+    url: 'https://suumo.jp/chintai/jnc_' + n + '/',
+    source: 'SUUMO',
+    kind: 'rent',
+    building: '芝テスト',
+    address: '東京都港区芝2',
+    layout: '1LDK',
+    area: n < 3 ? 37.22 : 38.42,
+    floor: n < 3 ? 4 : n === 6 ? 2 : 5,
+    floors: 12,
+    direction: null,
+    built: null,
+    station: '三田',
+    walk: 6,
+    ageYears: 12,
+    ageAsOf: day,
+    managementYen: 10000,
+    depositYen: 180000,
+    keyMoneyYen: 180000,
+    history: [{ date: day, yen: 180000 }],
+    images: [
+      { kind: 'photo', url: n + '_go.jpg' },
+      { kind: 'photo', url: n + '_ro.jpg' },
+    ],
+  })
+  const group = [3, 4, 5].map((n) => ad(n).id!)
+  store.capture(
+    { day, ward: 'minato', kind: 'rent', source: 'SUUMO', page: 1, total: 1 },
+    [1, 2, 3, 4, 5].map(ad),
+  )
+  store.capture({ day, ward: 'shinagawa', kind: 'rent', source: 'SUUMO', page: 1, total: 1 }, [
+    { ...ad(6), address: '東京都品川区大崎1' },
+  ])
+  t.after(() => {
+    db.close()
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const matches = () => store.matches(new URLSearchParams('scope=suumo&priority=1'))
+  return { root, store, db, day, group, matches }
+}
+
+function page(url: string, room: string) {
+  return `<html><title>芝テスト</title><link rel="canonical" href="${url}"><h1 class="section_h1-header-title">芝テスト</h1>
+ <table class="property_view_table"><tr><th>所在地</th><td>東京都港区芝２丁目</td><th>階</th><td>5階</td></tr>
+ <tr><th>間取り</th><td>１ＬＤＫ</td><th>専有面積</th><td>38.42m2</td><th>向き</th><td>南</td></tr></table>
+ <table class="table_gaiyou"><tr><th>号室</th><td>${room}</td><th>築年月</th><td>2014年3月</td>
+ <th>SUUMO物件コード</th><td>405678</td></tr></table>
+ <ul id="js-view_gallery-list"><li><img class="property_view_object-img" alt="間取り図" src="https://img01.suumo.com/front/gazo/fr/bukken/678/405678/405678_co.jpg"></li></ul></html>`
+}
+test('targeted checks prioritize whole groups, fill media holes, rematch on each write and share the daily cap', async (t) => {
+  const { root, store, day, group, matches } = fixture(t)
+  assert.deepEqual(matches().evidence, {
+    groups: 2,
+    multi: 1,
+    rent: 2,
+    rentalAds: 5,
+    reviewedRent: 0,
+    missingPlan: 2,
+    missingPhoto: 2,
+    missingDirection: 2,
+    planConflict: 0,
+    ambiguous: 0,
+    queued: 2,
+    pendingImages: 10,
+  })
+  const settings = store.saveSettings({ ...store.settings(), detailLimit: 4, rentDetailLimit: 3 })
+  assert.deepEqual(
+    store.rentWork(day).map((x) => x.id),
+    group,
+  )
+  const urls: string[] = []
+  t.mock.method(console, 'log', () => {})
+  t.mock.method(timers, 'setTimeout', async () => {})
+  t.mock.method(globalThis, 'fetch', async (u: URL) => {
+    urls.push(u.href)
+    return u.pathname === '/robots.txt'
+      ? new Response('User-agent: *\nAllow: /')
+      : new Response(page(u.href, '501'), { headers: { 'content-type': 'text/html' } })
+  })
+  await run(root, root, true)
+  assert.equal(urls.length, 4)
+  assert.ok(urls.slice(1).every((url) => /chintai\/jnc_[345]/.test(url)))
+  assert.equal(store.rentWork(day).length, 0)
+  assert.equal(store.status().detailUsage.tried, 3)
+  assert.equal(store.status().detailUsage.rentTried, 3)
+  assert.equal(matches().suumo.multi, 1)
+  assert.equal(matches().total, 1)
+  for (const id of group) {
+    const l = store.get(id)
+    assert.equal(l.direction, '南')
+    assert.equal(l.built, '2014-03')
+    assert.equal(l.room, '501')
+    assert.equal(l.history[0].yen, 180000)
+  }
+  assert.equal(store.imageWork(day, 30).filter((j) => j.kind === 'plan').length, 3)
+  store.saveSettings({ ...settings, rentDetailLimit: 40 })
+  assert.equal(store.rentWork(day).length, 1)
+  store.startRequest(day, Date.now(), 'detail', 1)
+  assert.equal(store.rentWork(day).length, 0)
+  await run(root, root, true)
+  assert.equal(urls.length, 4)
+})
+
+test('source settings, checked dates, identity conflicts and incomplete rental lists gate enrichment', async (t) => {
+  const { store, root, group, day, db, matches } = fixture(t)
+  const first = store.rentWork(day)[0]
+  const original = store.get(first.id)
+  assert.throws(
+    () => store.saveRentDetail(first, day, page(first.url, '501').replace('38.42', '34.2')),
+    /does not match/,
+  )
+  assert.deepEqual(store.get(first.id), original)
+  store.saveRentDetail(first, day, page(first.url, '501'))
+  assert.equal(matches().evidence?.reviewedRent, 1)
+  assert.equal(store.imageWork(day, 1)[0].kind, 'plan')
+  store.missRentDetail(group[1], day, 'failed')
+  assert.equal(store.rentWork(day).length, 3)
+  assert.equal(store.rentWork('2025-01-01').length, 0)
+  assert.equal(store.rentWork(day, { ...store.settings(), suumoRent: false }).length, 0)
+  assert.equal(store.rentWork(day, { ...store.settings(), rentDetailLimit: 0 }).length, 0)
+  assert.equal(store.rentWork(day, { ...store.settings(), detailLimit: 0 }).length, 0)
+  assert.equal(store.rentWork(day, { ...store.settings(), suumoSale: false }).length, 3)
+  db.exec("UPDATE captures SET total=2 WHERE ward='minato'")
+  const network = t.mock.method(globalThis, 'fetch', async () => new Response(''))
+  await run(root, root, true)
+  assert.equal(network.mock.callCount(), 0)
+})
+
+test('a timeout stops the batch and counts against the shared limit after resuming', async (t) => {
+  const { store, root, db } = fixture(t)
+  store.saveSettings({ ...store.settings(), detailLimit: 2, rentDetailLimit: 2 })
+  t.mock.method(console, 'log', () => {})
+  t.mock.method(timers, 'setTimeout', async () => {})
+  let pages = 0
+  t.mock.method(globalThis, 'fetch', async (u: URL) => {
+    if (u.pathname === '/robots.txt') return new Response('User-agent: *\nAllow: /')
+    if (++pages === 1) throw Object.assign(Error(), { code: 'UND_ERR_CONNECT_TIMEOUT' })
+    return new Response(page(u.href, '501'), { headers: { 'content-type': 'text/html' } })
+  })
+  const original = process.exitCode
+  try {
+    await run(root, root, true)
+    assert.equal(process.exitCode, 1)
+    assert.equal(pages, 1)
+    assert.equal(store.status().detailUsage.rentTried, 1)
+    assert.equal(store.status().errors.length, 1)
+  } finally {
+    process.exitCode = original
+  }
+  await run(root, root, true)
+  assert.equal(pages, 2)
+  assert.equal(store.status().detailUsage.tried, 2)
+  assert.equal(store.status().errors.length, 0)
+  assert.equal(db.prepare("SELECT count(*) n FROM suumo_requests WHERE outcome='network'").get()?.n, 1)
+})
+
+test('upgrading settings adds the rental sublimit without touching source switches or revisions', (t) => {
+  const { db, store, root } = fixture(t)
+  const settings = store.saveSettings({
+    ...store.settings(),
+    rehouse: false,
+    towers: false,
+    detailLimit: 200,
+  })
+  db.exec("UPDATE collection_settings SET settings=json_remove(settings,'$.rentDetailLimit')")
+  const reopened = new Store(root, root)
+  try {
+    assert.deepEqual(reopened.settings(), settings)
+  } finally {
+    reopened.close()
+  }
+})

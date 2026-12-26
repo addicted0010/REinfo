@@ -82,6 +82,77 @@ export function suumoGroups(db: DatabaseSync, building?: string) {
   return completeGroups(candidates(db, '1', [], building))
 }
 
+type ReviewGroup = { ids: string[]; links: Group['links'] }
+
+// A single definition of the review queue for the UI, the detail collector
+// and the image downloader. Do not drop members when folding suggestions.
+function* reviewRows(db: DatabaseSync, where = '1', binds: string[] = []) {
+  const rows = candidates(db, where, binds)
+  const groups = new Map<string, Group>()
+  for (const group of completeGroups(rows)) for (const id of group.members) groups.set(id, group)
+  // Within the watched and unwatched sections, surface multi-ad work first.
+  rows.sort((a, b) => b.watched - a.watched || Number(groups.has(b.a)) - Number(groups.has(a.a)))
+  const seen = new Set<Group>()
+  for (const row of rows) {
+    if (!row.visible) continue
+    const group = groups.get(row.a)
+    if (group && seen.has(group)) continue
+    if (group) seen.add(group)
+    const links = group?.links ?? [link(row)]
+    const ready = links.every(
+      ({ reasons: r }) =>
+        r.includes('manualReview') ||
+        (r.includes('floor') &&
+          !r.includes('priceConflict') &&
+          !r.includes('feeConflict') &&
+          (r.includes('salePrice') || r.includes('rentPrice') || r.includes('photo2'))),
+    )
+    yield { row, group, links, ready }
+  }
+}
+
+export function priorityListings(db: DatabaseSync) {
+  const ids = new Map<string, number>()
+  let rank = 0
+  for (const { row, group, ready } of reviewRows(db)) {
+    if (!ready) continue
+    for (const id of group?.members ?? [row.a, row.b]) if (!ids.has(id)) ids.set(id, rank)
+    rank++
+  }
+  return JSON.stringify([...ids])
+}
+
+function reviewEvidence(db: DatabaseSync, groups: ReviewGroup[]) {
+  const rows = db
+    .prepare(
+      `SELECT l.id, json_extract(l.details,'$.kind')='rent' rent,
+    json_extract(l.details,'$.direction') direction, rd.state='read' reviewed,
+    EXISTS(SELECT 1 FROM image_links i WHERE i.listing_id=l.id AND i.kind='plan') plan,
+    EXISTS(SELECT 1 FROM image_links i WHERE i.listing_id=l.id AND i.kind='photo') photo,
+    (SELECT count(*) FILTER (WHERE j.state='pending') FROM image_jobs j WHERE j.listing_id=l.id) pending
+    FROM json_each(?) selected CROSS JOIN listings l ON selected.value=l.id
+    LEFT JOIN rent_details rd ON rd.listing_id=l.id`,
+    )
+    .all(JSON.stringify([...new Set(groups.flatMap((g) => g.ids))]))
+  const items = new Map(rows.map((r) => [String(r.id), r]))
+  const missing = (field: string) => groups.filter((g) => g.ids.some((id) => !items.get(id)?.[field])).length
+  const reason = (code: string) => groups.filter((g) => g.links.some((l) => l.reasons.includes(code))).length
+  return {
+    groups: groups.length,
+    multi: groups.filter((g) => g.ids.length >= 3).length,
+    rent: groups.filter((g) => items.get(g.ids[0])?.rent).length,
+    rentalAds: rows.filter((r) => r.rent).length,
+    reviewedRent: rows.filter((r) => r.reviewed).length,
+    missingPlan: missing('plan'),
+    missingPhoto: missing('photo'),
+    missingDirection: missing('direction'),
+    planConflict: reason('planConflict'),
+    ambiguous: reason('ambiguous'),
+    queued: groups.filter((g) => g.ids.some((id) => items.get(id)?.pending)).length,
+    pendingImages: rows.reduce((n, r) => n + Number(r.pending), 0),
+  }
+}
+
 function suumoTotals(db: DatabaseSync) {
   // Scan the small unit index first. Only load source/kind for repeated units.
   const row = db
@@ -157,28 +228,11 @@ function readPage(db: DatabaseSync, params: URLSearchParams, get: (id: string) =
   }
   const counts = { pending: 0, confirmed: 0, excluded: 0 }
   const selected: { row: Row; group?: Group }[] = []
+  const priority: ReviewGroup[] = []
   let priorityCount = 0
   if (scope === 'suumo') {
-    const rows = candidates(db, where, binds)
-    const groups = new Map<string, Group>()
-    for (const group of completeGroups(rows)) for (const id of group.members) groups.set(id, group)
-    // Within the watched and unwatched sections, surface multi-ad work first.
-    rows.sort((a, b) => b.watched - a.watched || Number(groups.has(b.a)) - Number(groups.has(a.a)))
-    const seen = new Set<Group>()
-    for (const row of rows) {
-      if (!row.visible) continue
-      const group = groups.get(row.a)
-      if (group && seen.has(group)) continue
-      if (group) seen.add(group)
-      const links = group?.links ?? [link(row)]
-      const ready = links.every(
-        ({ reasons: r }) =>
-          r.includes('manualReview') ||
-          (r.includes('floor') &&
-            !r.includes('priceConflict') &&
-            !r.includes('feeConflict') &&
-            (r.includes('salePrice') || r.includes('rentPrice') || r.includes('photo2'))),
-      )
+    for (const { row, group, ready, links } of reviewRows(db, where, binds)) {
+      if (ready) priority.push({ ids: group?.members ?? [row.a, row.b], links })
       const index = priorityOnly ? priorityCount : counts.pending
       if (state === 'pending' && (!priorityOnly || ready) && index >= offset && selected.length < limit)
         selected.push({ row, group })
@@ -237,6 +291,7 @@ function readPage(db: DatabaseSync, params: URLSearchParams, get: (id: string) =
   return {
     counts,
     priorityCount,
+    evidence: scope === 'suumo' && state === 'pending' ? reviewEvidence(db, priority) : undefined,
     stations,
     automaticCount,
     suumo: suumoTotals(db),

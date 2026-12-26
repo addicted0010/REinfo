@@ -15,7 +15,7 @@ export function requestResource(url: URL, type: 'robots' | 'page' | 'image'): Re
   if (url.hostname === 'img01.suumo.com') return type === 'robots' ? 'image-robots' : 'image'
   if (url.hostname !== 'suumo.jp') return
   if (type === 'robots') return 'robots'
-  return /^\/ms\/chuko\/.*\/nc_\d+\/$/.test(url.pathname) ? 'detail' : 'list'
+  return /^\/(?:ms\/chuko\/.*\/nc_|chintai\/(?:jnc|bc)_)\d+\/$/.test(url.pathname) ? 'detail' : 'list'
 }
 
 // fetch() often only reports "fetch failed". Its cause (possibly an
@@ -46,7 +46,8 @@ export function parseIssue(error: unknown) {
   if (reason.includes('page number') || reason.includes('pagination') || reason.includes('page count'))
     return 'pagination'
   if (reason.includes('no reliable')) return 'unreliable-list'
-  if (reason.includes('unexpected sale detail URL')) return 'canonical-mismatch'
+  if (reason.includes('unexpected sale detail URL') || reason.includes('unexpected rental detail URL'))
+    return 'canonical-mismatch'
   if (reason.includes('does not match listing')) return 'identity-mismatch'
   if (reason.includes('floor count')) return 'inconsistent-floor'
   if (reason.includes('conflicting')) return 'conflicting-fields'

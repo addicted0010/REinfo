@@ -9,6 +9,11 @@ export function settingsSchema(db: DatabaseSync) {
   db.prepare('INSERT OR IGNORE INTO collection_settings(id,settings) VALUES(1,?)').run(
     JSON.stringify(defaultSettings),
   )
+  // Preserve the site's enabled sources and any user-tuned quotas on upgrade.
+  db.prepare(
+    `UPDATE collection_settings SET settings=json_set(settings,'$.rentDetailLimit',?)
+              WHERE json_type(settings,'$.rentDetailLimit') IS NULL`,
+  ).run(defaultSettings.rentDetailLimit)
 }
 
 function validate(input: unknown): CollectionSettings {

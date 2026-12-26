@@ -35,6 +35,10 @@ export function collectionSchema(db: DatabaseSync) {
   listing_id TEXT PRIMARY KEY REFERENCES listings(id), checked TEXT NOT NULL,
   state TEXT NOT NULL CHECK(state IN ('read','missing','failed','archive')), evidence TEXT
  ) STRICT;
+ CREATE TABLE IF NOT EXISTS rent_details(
+  listing_id TEXT PRIMARY KEY REFERENCES listings(id),checked TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('read','missing','failed'))
+ ) STRICT;
  CREATE TABLE IF NOT EXISTS image_jobs(
   listing_id TEXT REFERENCES listings(id),slot INTEGER,kind TEXT,url TEXT,
   state TEXT DEFAULT 'pending',tries INTEGER DEFAULT 0,attempted TEXT,
@@ -77,6 +81,8 @@ export function collectionSchema(db: DatabaseSync) {
  ) STRICT;
  CREATE INDEX IF NOT EXISTS suumo_requests_day ON suumo_requests(day);
  `)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('suumo_requests') WHERE name='rental'").get())
+    db.exec('ALTER TABLE suumo_requests ADD COLUMN rental INTEGER NOT NULL DEFAULT 0')
   // Existing user uploads keep their original link IDs.
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='media'").get()) {
     db.exec(`BEGIN IMMEDIATE;

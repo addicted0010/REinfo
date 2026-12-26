@@ -33,7 +33,7 @@ export async function compress(bytes: Buffer, plan: boolean) {
     .toBuffer()
 }
 
-export async function run(root = dir, catalog = resolve(import.meta.dirname, '../data')) {
+export async function run(root = dir, catalog = resolve(import.meta.dirname, '../data'), reviewOnly = false) {
   const guard = storage(root)
   const store = new Store(root, catalog)
   const day = tokyoDay()
@@ -162,41 +162,51 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
     }
     // Finish price coverage first. Share the list reader (including its host
     // clock, robots policy and pauses) instead of starting a parallel crawler.
-    const salesComplete = scopes
-      .filter((s) => s.kind === 'sale')
-      .every((s) => !s.stop && s.b.total <= maxPages)
-    if (active.detailLimit && salesComplete && !store.paused('suumo.jp')) await salePages()
+    const complete = (kind: 'rent' | 'sale') =>
+      scopes.filter((s) => s.kind === kind).every((s) => !s.stop && s.b.total <= maxPages)
+    if (active.rentDetailLimit && complete('rent') && !store.paused('suumo.jp')) {
+      if (!(await detailPages('rent'))) return
+    }
+    // Re-read today's remaining shared quota after the rental checks.
+    if (active.sale && active.detailLimit && complete('sale') && !store.paused('suumo.jp'))
+      await detailPages('sale')
   }
-  async function salePages() {
-    const batch = scope('SUUMO', 'all', 'detail')
+  async function detailPages(kind: 'rent' | 'sale') {
+    const rent = kind === 'rent'
+    const batch = scope('SUUMO', 'all', rent ? 'rent-detail' : 'detail')
     let read = 0,
       missing = 0,
       failed = 0,
-      consecutive = 0
-    const targets = store.detailWork(day, active.detailLimit)
+      consecutive = 0,
+      stopped = false
+    const targets = rent ? store.rentWork(day, settings) : store.detailWork(day, active.detailLimit)
+    const miss = (id: string, state: 'missing' | 'failed') =>
+      rent ? store.missRentDetail(id, day, state) : store.missSaleDetail(id, day, state)
     for (const target of targets) {
       check()
       try {
         await reader.text(target.url, (html) => {
           check()
           archive(root, { ...batch, kind: target.id, page: 1 }, html)
-          store.saveSaleDetail(target, day, html)
+          if (rent) store.saveRentDetail(target, day, html)
+          else store.saveSaleDetail(target, day, html)
         })
+        if (!read) store.clearDetailNetworkError(batch)
         read++
         consecutive = 0
       } catch (e) {
         const message = errorText(e)
         if (/^suumo\.jp HTTP (404|410)$/.test(message)) {
-          store.missSaleDetail(target.id, day, 'missing')
+          miss(target.id, 'missing')
           missing++
           consecutive = 0
           continue
         }
         if (message === 'suumo.jp redirected to building') {
-          store.missSaleDetail(target.id, day, 'missing')
+          miss(target.id, 'missing')
           missing++
         } else if (message.startsWith('SUUMO ')) {
-          store.missSaleDetail(target.id, day, 'failed')
+          miss(target.id, 'failed')
           failed++
         } else if (
           /^suumo\.jp (redirect|missing-canonical|incomplete-detail|invalid-content)$/.test(message)
@@ -206,15 +216,18 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
           failed++
         } else {
           fail(batch, e)
+          stopped = true
           break
         }
         if (++consecutive >= 3) {
           fail(batch, e)
+          stopped = true
           break
         }
       }
     }
-    log('SUUMO sale details', { read, missing, failed })
+    log('SUUMO ' + kind + ' details', { read, missing, failed })
+    return !stopped
   }
   let browsing = true
   async function photos() {
@@ -271,6 +284,14 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
   }
   try {
     check()
+    // A targeted catch-up never starts another listing crawl or touches other
+    // sources. Require complete lists and the same lease, pacing and budgets.
+    if (reviewOnly) {
+      if (active.rentDetailLimit && store.rentalListsComplete(day) && !store.paused('suumo.jp')) {
+        if (!(await detailPages('rent'))) process.exitCode = 1
+      }
+      return
+    }
     store.pruneRequests(day)
     expire(root, day)
     log('start', day)
@@ -290,4 +311,4 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
     store.close()
   }
 }
-if (import.meta.main) await run()
+if (import.meta.main) await run(undefined, undefined, process.argv.includes('--review-rentals'))
