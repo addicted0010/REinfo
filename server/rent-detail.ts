@@ -1,6 +1,7 @@
 import { load } from 'cheerio/slim'
 import type { Details } from './model.ts'
 import { validImage, type ImageSource } from './suumo.ts'
+import { roomNumber } from './room-number.ts'
 
 const compact = (s: string) =>
   s
@@ -29,15 +30,6 @@ function facing(value: string) {
     .replace(/向き?$/, '')
     .replace(/^([東西])([南北])$/, '$2$1')
   return /^(?:[東西南北]|[南北][東西])$/.test(dir) ? dir : null
-}
-
-function roomNumber(value: string) {
-  const s = compact(value)
-    .replace(/^#/, '')
-    .replace(/(?:号室|号)$/, '')
-  if (/^\d{1,3}F$/.test(s)) return null
-  if (!/^(?:[A-Z]-?)?\d{2,5}[A-Z]?$/.test(s) || !/[1-9]/.test(s) || s.includes('X')) return null
-  return s.replace(/^([A-Z])-/, '$1')
 }
 
 // List and agency titles can spell the same wing differently. Keep the
@@ -134,7 +126,12 @@ export function rentDetail(html: string, target: Details & { id: string }) {
   const read = (...keys: string[]) => keys.flatMap((k) => fields.get(k) ?? [])
   const name = buildingTitle(target.building)
   const heading = buildingTitle(title.text())
-  const suffix = heading.slice(name.length)
+  let suffix = heading.slice(name.length)
+  // Some offers repeat the building's reading in kana before the room.
+  // Only strip a reading that contains the name's own katakana fragment.
+  const reading = /^\(([ァ-ヺー]{4,})\)/.exec(suffix)
+  if (reading && name.match(/[ァ-ヺー]{3,}/g)?.some((part) => reading[1].includes(part)))
+    suffix = suffix.slice(reading[0].length)
   const floorTag = /^([1-9]\d{0,2})(?:F|階)(?:号室)?$/.exec(suffix)
   const address = (s: string) =>
     compact(s)
@@ -143,7 +140,7 @@ export function rentDetail(html: string, target: Details & { id: string }) {
   if (
     !name ||
     !heading.startsWith(name) ||
-    (suffix && !floorTag && !/^(?:#?[A-Z]?-?[\dX*○●]{2,5}[A-Z]?号室|#\d{2,5})$/.test(suffix)) ||
+    (suffix && !floorTag && !/^(?:#?(?:[A-Z]-?\d|[A-Z]?-?[\dX*○●]{2,5}[A-Z]?)号室|#\d{2,5})$/.test(suffix)) ||
     !/^(?:品川区|港区).+/.test(address(target.address)) ||
     unique(read('所在地', '住所').map(address)) !== address(target.address) ||
     !target.layout ||

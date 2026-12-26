@@ -113,12 +113,29 @@ function* reviewRows(db: DatabaseSync, where = '1', binds: string[] = []) {
 
 export function priorityListings(db: DatabaseSync) {
   const ids = new Map<string, number>()
-  let rank = 0
+  const pending: string[][] = []
   for (const { row, group, ready } of reviewRows(db)) {
-    if (!ready) continue
-    for (const id of group?.members ?? [row.a, row.b]) if (!ids.has(id)) ids.set(id, rank)
-    rank++
+    if (ready) pending.push(group?.members ?? [row.a, row.b])
   }
+  // Keep checking exact-price merges alongside pending reviews. An agency
+  // may publish a direction or a floor plan that later separates the unit.
+  const merged = db
+    .prepare(
+      `WITH exact AS (
+        SELECT a,b FROM match_pairs
+        WHERE state='confirmed' AND automatic=1 AND instr(reasons,'"exactListing"')>0
+      )
+      SELECT json_group_array(id ORDER BY id) members
+      FROM (SELECT a id FROM exact UNION SELECT b id FROM exact) JOIN unit_index USING(id)
+      GROUP BY unit_id ORDER BY count(*) DESC,unit_id`,
+    )
+    .all()
+    .map((r) => JSON.parse(String(r.members)) as string[])
+  // Verify multi-ad groups first; within each tier unresolved work comes first.
+  const groups = [...pending, ...merged].sort((a, b) => Number(b.length > 2) - Number(a.length > 2))
+  groups.forEach((members, rank) => {
+    for (const id of members) if (!ids.has(id)) ids.set(id, rank)
+  })
   return JSON.stringify([...ids])
 }
 

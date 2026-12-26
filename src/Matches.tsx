@@ -77,6 +77,15 @@ type Result = {
   stations: string[]
 }
 const reviewReasons = new Set(['ambiguous', 'feeConflict', 'planConflict', 'priceConflict', 'manualReview'])
+const exactFields = new Set([
+  'building',
+  'floor',
+  'area',
+  'sameFootprint',
+  'layout',
+  'rentPrice',
+  'salePrice',
+])
 type Props = {
   initial?: { listing: Listing; state: State }
   changed: () => void
@@ -363,6 +372,10 @@ function ComparePair({ pair, filters, visit, decide, saving }: ReviewProps) {
     repeatLease: t('连续两天租金与三项费用一致', '2日連続で賃料と3費目が一致'),
     planSupport: t('户型图轮廓相近', '間取り図の形状が近似'),
     sameSource: t('同平台', '同じ掲載元'),
+    exactListing: t(
+      '同栋同层，面积、户型和同日报价完全一致',
+      '同じ棟・階で面積・間取り・同日の掲載価格が一致',
+    ),
     cohort: t('站内有多份同规格挂牌', 'サイト内に同条件の掲載が複数'),
     specificPlan: t('未见其他户复用此户型图', '別の住戸で同じ間取り図の使用なし'),
     sameRoute: t('车站和步行时间一致', '駅と徒歩分数が一致'),
@@ -372,7 +385,7 @@ function ComparePair({ pair, filters, visit, decide, saving }: ReviewProps) {
     management: t('管理费一致', '管理費が一致'),
     deposit: t('押金一致', '敷金が一致'),
     keyMoney: t('礼金一致', '礼金が一致'),
-    unique: t('双方各自平台均无其他候选', '双方の掲載元に他の候補なし'),
+    unique: t('同层没有其他相似候选', '同じ階に他の類似候補なし'),
     ambiguous: t('还有相同规格的候选', '同じ条件の候補が他にもあります'),
     feeConflict: t('租赁费用有差异', '賃貸費用に差があります'),
     planConflict: t('户型图差异明显', '間取り図に大きな差があります'),
@@ -380,9 +393,12 @@ function ComparePair({ pair, filters, visit, decide, saving }: ReviewProps) {
     priceConflict: t('同日报价不同', '同日の掲載価格が異なります'),
     manualReview: t('已撤销，等待人工确认', '取り消し済み、手動で要確認'),
   }
-  const evidence = pair.reasons.filter(
-    (code) => !reviewReasons.has(code) && !(code === 'area' && pair.reasons.includes('sameFootprint')),
-  )
+  const exact = pair.reasons.includes('exactListing')
+  const evidence = pair.reasons.filter((code) => {
+    if (reviewReasons.has(code)) return false
+    if (exact) return !exactFields.has(code)
+    return code !== 'area' || !pair.reasons.includes('sameFootprint')
+  })
   const concerns = pair.reasons.filter((code) => reviewReasons.has(code))
   const fees: [Fee, string][] = [
     ['managementYen', t('管理费', '管理費')],
@@ -758,10 +774,15 @@ export default function Matches({ changed, visit, initial }: Props) {
           )}
         </div>
         <p>
-          {t(
-            '优先核对同平台挂牌，再做跨平台比对。综合楼层、面积、报价、户型图和照片判断，证据不足时留待确认。',
-            '同じサイト内の掲載を先に照合し、その後サイト間で比較します。所在階・面積・価格・間取り図・写真などで判断し、不確実な場合は確認をお願いします。',
-          )}
+          {scope === 'suumo'
+            ? t(
+                '出租和出售分开比对。地址、楼栋、楼层、面积、户型和同日报价完全一致时，即使缺少朝向、照片或户型图也可自动合并。已知信息有明显冲突时不自动合并。可在「已合并」撤销。',
+                '賃貸と売買は別々に照合します。住所・建物・所在階・面積・間取り・同日の掲載価格が一致すれば、方角・写真・間取り図がなくても自動統合できます。明らかな矛盾があれば自動統合しません。「統合済み」から取り消せます。',
+              )
+            : t(
+                '优先核对同平台挂牌，再做跨平台比对。综合楼层、面积、报价、户型图和照片判断，证据不足时留待确认。',
+                '同じサイト内の掲載を先に照合し、その後サイト間で比較します。所在階・面積・価格・間取り図・写真などで判断し、不確実な場合は確認をお願いします。',
+              )}
         </p>
       </div>
       <div className="match-method match-scope" role="group" aria-label={t('比对范围', '照合範囲')}>
@@ -998,7 +1019,7 @@ export default function Matches({ changed, visit, initial }: Props) {
                     {[
                       p.a.room && '#' + p.a.room,
                       p.a.floor && p.a.floor + t('楼', '階'),
-                      p.a.area && fmt(p.a.area) + ' ㎡',
+                      p.a.area && fmt(p.a.area, 4) + ' ㎡',
                       p.a.layout,
                     ]
                       .filter(Boolean)

@@ -98,7 +98,8 @@ export function detailWork(db: DatabaseSync, day: string, limit = dailyDetailLim
     .prepare(
       `
     WITH candidates AS (
-      SELECT a,b FROM match_pairs WHERE state='pending'
+      SELECT a,b FROM match_pairs WHERE (state='pending' OR
+        (state='confirmed' AND automatic=1 AND instr(reasons,'"exactListing"')>0))
       AND a GLOB 'suumo-nc-[0-9]*' AND b GLOB 'suumo-nc-[0-9]*'
     )
     SELECT l.id,l.details ${dailySales}

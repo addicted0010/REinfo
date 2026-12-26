@@ -1,4 +1,5 @@
 import type { Details } from './model.ts'
+import { roomNumber } from './room-number.ts'
 import wardGeo from '../data/wardGeo.json' with { type: 'json' }
 import places from '../data/geo.json' with { type: 'json' }
 
@@ -78,16 +79,6 @@ function directionName(raw: string | null) {
   return /^(?:[東西南北]|[南北][東西])$/.test(s) ? s : ''
 }
 
-function roomNumber(raw?: string) {
-  const s = compact(raw ?? '')
-    .replace(/^#/, '')
-    .replace(/(?:号室|号)$/, '')
-  // A masked suffix such as 12XX or 10X must not act like a known room number.
-  return /^(?:[a-z]-?)?\d{2,5}[a-z]?$/.test(s) && /[1-9]/.test(s) && !s.includes('x')
-    ? s.replace(/^([a-z])-/, '$1')
-    : ''
-}
-
 // A map centroid can be shared by hundreds of listings. Never score it as a GPS match.
 const centers = new Set([
   ...Object.values(wardGeo).flatMap((w) => Object.values(w.centers).map((p) => p.join())),
@@ -102,7 +93,7 @@ export function profile(d: Details) {
   return {
     building: buildingName(d.building),
     ...addressParts(d.address),
-    room: roomNumber(d.room),
+    room: roomNumber(d.room) ?? '',
     floor: d.floor,
     floors: d.floors,
     year: d.built ? Number(d.built.slice(0, 4)) : null,

@@ -75,6 +75,11 @@ test('rental detail reads structured fields, not marketing copy, agency referenc
 test('a unit number requires a labelled room field or an unambiguous suffix on this building', () => {
   assert.equal(rentDetail(detail(field('部屋番号', 'Ａ－５０２号室')), target).room, 'A502')
   assert.equal(rentDetail(detail('', '', '芝テスト A棟 ５０３号室'), target).room, '503')
+  assert.equal(rentDetail(detail('', '', '芝テスト A棟 Ｎ２号室'), target).room, 'N2')
+  const building = 'チュリス西麻布'
+  const label = building + '（チュリスニシアザブ） 401号室'
+  assert.equal(rentDetail(detail('', '', label), { ...target, building }).room, '401')
+  assert.throws(() => rentDetail(detail('', '', building + '（ウエストタワー）'), { ...target, building }))
   assert.equal(rentDetail(detail(field('号室', '5XX')), target).room, null)
   assert.equal(rentDetail(detail('', '', '芝テスト A棟 5＊＊号室'), target).room, null)
   assert.throws(

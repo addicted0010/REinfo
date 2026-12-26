@@ -10,6 +10,13 @@ import { tokyoDay } from './fetch-public.ts'
 import type { Capture } from './suumo.ts'
 import { DatabaseSync } from 'node:sqlite'
 
+// Partial addresses keep otherwise matching ads in review until a shared room is published.
+function address(n: number) {
+  if (n === 1 || n === 3) return '東京都港区芝2'
+  if (n === 5) return '東京都港区芝2-1-3'
+  return '東京都港区芝2-1'
+}
+
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'reinfo-proof-'))
   const store = new Store(root, root)
@@ -21,7 +28,7 @@ function fixture(t: TestContext) {
     source: 'SUUMO',
     kind: 'rent',
     building: '芝テスト',
-    address: '東京都港区芝2',
+    address: address(n),
     layout: '1LDK',
     area: n < 3 ? 37.22 : 38.42,
     floor: n < 3 ? 4 : n === 6 ? 2 : 5,
@@ -55,13 +62,14 @@ function fixture(t: TestContext) {
     rmSync(root, { recursive: true, force: true })
   })
   const matches = () => store.matches(new URLSearchParams('scope=suumo&priority=1'))
-  return { root, store, db, day, group, matches }
+  return { root, store, db, day, group, matches, ad }
 }
 
-function page(url: string, room: string) {
+function page(url: string, room: string, area = 38.42, direction = '南') {
+  const location = address(Number(/jnc_(\d+)/.exec(url)![1]))
   return `<html><title>芝テスト</title><link rel="canonical" href="${url}"><h1 class="section_h1-header-title">芝テスト</h1>
- <table class="property_view_table"><tr><th>所在地</th><td>東京都港区芝２丁目</td><th>階</th><td>5階</td></tr>
- <tr><th>間取り</th><td>１ＬＤＫ</td><th>専有面積</th><td>38.42m2</td><th>向き</th><td>南</td></tr></table>
+ <table class="property_view_table"><tr><th>所在地</th><td>${location}</td><th>階</th><td>5階</td></tr>
+ <tr><th>間取り</th><td>１ＬＤＫ</td><th>専有面積</th><td>${area}m2</td><th>向き</th><td>${direction}</td></tr></table>
  <table class="table_gaiyou"><tr><th>号室</th><td>${room}</td><th>築年月</th><td>2014年3月</td>
  <th>SUUMO物件コード</th><td>405678</td></tr></table>
  <ul id="js-view_gallery-list"><li><img class="property_view_object-img" alt="間取り図" src="https://img01.suumo.com/front/gazo/fr/bukken/678/405678/405678_co.jpg"></li></ul></html>`
@@ -120,14 +128,34 @@ test('targeted checks prioritize whole groups, fill media holes, rematch on each
   assert.equal(urls.length, 4)
 })
 
+test('exact matches still receive details after pending groups and split on opposing orientations', (t) => {
+  const { store, day, matches, ad } = fixture(t)
+  const pending = store.rentWork(day).map((item) => item.id)
+  const pair = [7, 8].map((n) => ({ ...ad(n), area: 39.42 }))
+  store.capture({ day, ward: 'minato', kind: 'rent', source: 'SUUMO', page: 2, total: 2 }, pair)
+  assert.equal(matches().suumo.units, 1)
+  assert.equal(matches().evidence?.rentalAds, 5)
+  const work = store.rentWork(day)
+  assert.deepEqual(
+    work.map((item) => item.id),
+    [...pending, ...pair.map((item) => item.id)],
+  )
+  const [a, b] = work.slice(pending.length)
+  store.saveRentDetail(a, day, page(a.url, '', 39.42, '南'))
+  assert.equal(store.get(a.id).unitId, store.get(b.id).unitId)
+  store.saveRentDetail(b, day, page(b.url, '', 39.42, '北'))
+  assert.notEqual(store.get(a.id).unitId, store.get(b.id).unitId)
+  assert.deepEqual(
+    store.rentWork(day).map((item) => item.id),
+    pending,
+  )
+})
+
 test('source settings, checked dates, identity conflicts and incomplete rental lists gate enrichment', async (t) => {
   const { store, root, group, day, db, matches } = fixture(t)
   const first = store.rentWork(day)[0]
   const original = store.get(first.id)
-  assert.throws(
-    () => store.saveRentDetail(first, day, page(first.url, '501').replace('38.42', '34.2')),
-    /does not match/,
-  )
+  assert.throws(() => store.saveRentDetail(first, day, page(first.url, '501', 34.2)), /does not match/)
   assert.deepEqual(store.get(first.id), original)
   store.saveRentDetail(first, day, page(first.url, '501'))
   assert.equal(matches().evidence?.reviewedRent, 1)

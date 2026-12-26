@@ -36,6 +36,62 @@ export function inconsistent(a: HomeInfo, b: HomeInfo) {
   )
 }
 
+// For the price-based shortcut compare the complete published numeric
+// address, not just its shared prefix. The caller has ruled out known
+// conflicts, including a different wing, room, direction or balcony area.
+export function sameSuumoSpecs(a: HomeInfo, b: HomeInfo) {
+  const x = a.p,
+    y = b.p
+  return (
+    a.details.source === 'SUUMO' &&
+    b.details.source === 'SUUMO' &&
+    a.details.kind === b.details.kind &&
+    !!x.building &&
+    x.building === y.building &&
+    !!x.ward &&
+    x.ward === y.ward &&
+    !!x.town &&
+    x.town === y.town &&
+    x.numbers.length > 0 &&
+    x.numbers.length === y.numbers.length &&
+    x.numbers.every((n, i) => n === y.numbers[i]) &&
+    x.floor != null &&
+    x.floor === y.floor &&
+    x.area != null &&
+    x.area === y.area &&
+    !!x.layout &&
+    x.layout === y.layout &&
+    (x.floors == null || y.floors == null || x.floors === y.floors) &&
+    (!a.details.built || !b.details.built || a.details.built === b.details.built)
+  )
+}
+
+// Only infer an identity if every ad in this connected set agrees with
+// every other ad. An unknown facing must not pick whichever of two
+// conflicting neighbours happens to sort first.
+export function completeExactGroups(edges: [string, string][]) {
+  const adjacent = new Map<string, Set<string>>()
+  for (const [a, b] of edges) {
+    if (!adjacent.has(a)) adjacent.set(a, new Set())
+    if (!adjacent.has(b)) adjacent.set(b, new Set())
+    adjacent.get(a)!.add(b)
+    adjacent.get(b)!.add(a)
+  }
+  const safe = new Set<string>()
+  for (const start of adjacent.keys()) {
+    const group = new Set([start])
+    let degree = 0
+    for (const id of group) {
+      const neighbours = adjacent.get(id)!
+      for (const peer of neighbours) group.add(peer)
+      degree += neighbours.size
+      adjacent.delete(id)
+    }
+    if (degree === group.size * (group.size - 1)) for (const id of group) safe.add(id)
+  }
+  return safe
+}
+
 // This signature only opens a comparison. Room/floor evidence remains necessary
 // for automatic decisions because identical units can stack vertically.
 export function saleSignature(a: HomeInfo, b: HomeInfo) {
@@ -114,8 +170,7 @@ export function siteEvidence(
     !has('feeConflict') &&
     fees >= 2 &&
     (age || has('builtMonth') || has('direction'))
-  // Never collapse cookie-cutter rentals by equal rent and dimensions alone.
-  // Besides the financial match require unit-specific visual evidence.
+  // The independent visual path can also handle incomplete addresses.
   const rentalProof =
     lease &&
     !Number.isInteger(a.p.area) &&

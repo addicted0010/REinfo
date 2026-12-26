@@ -6,8 +6,8 @@ import { detailUsage } from './detail-queue.ts'
 
 export type RentTarget = Details & { id: string }
 
-// Only spend detail requests on members of the very same priority review
-// groups as the UI. A URL from an old snapshot alone isn't enough.
+// Check the UI's priority groups, then verify automatic exact matches.
+// A URL from an old snapshot alone isn't enough.
 export function rentWork(db: DatabaseSync, day: string, limit: number, rentLimit: number): RentTarget[] {
   if (!rentLimit || !limit || !day) return []
   const { tried, rentTried } = detailUsage(db, day)
