@@ -94,10 +94,15 @@ export function detailWork(db: DatabaseSync, day: string, limit = dailyDetailLim
   const rows = db
     .prepare(
       `
+    WITH candidates AS (
+      SELECT a,b FROM match_pairs WHERE state='pending'
+      AND a GLOB 'suumo-nc-[0-9]*' AND b GLOB 'suumo-nc-[0-9]*'
+    )
     SELECT l.id,l.details ${dailySales}
       AND (d.checked IS NULL OR (d.state IN ('missing','failed') AND d.checked<=date(?,'-7 days')))
     ORDER BY l.watch DESC,d.checked IS NOT NULL,
       NOT EXISTS(SELECT 1 FROM observations prev WHERE prev.listing_id=l.id AND prev.date<o.date) DESC,
+      l.id IN (SELECT a FROM candidates UNION SELECT b FROM candidates) DESC,
       l.rowid
     LIMIT ?`,
     )

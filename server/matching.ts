@@ -1,13 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
-import {
-  activeFilterCount,
-  matchesProperty,
-  parsePropertyFilters,
-  type PropertyFilters,
-} from '../src/property-filters.ts'
+import { matchesProperty, type PropertyFilters } from '../src/property-filters.ts'
+import { floorPeers, inconsistent, repeatedLease, saleSignature, siteEvidence } from './match-source.ts'
+import { suumoGroups } from './match-page.ts'
+export { matchPage } from './match-page.ts'
 import { ApiError, record, type Details } from './model.ts'
-import { profile, buildingKey, compare, conflicts, type Profile } from './match-score.ts'
-import { mediaEvidence, type Gallery } from './match-media.ts'
+import { profile, buildingKey, compare, type Profile } from './match-score.ts'
+import { mediaEvidence, specificPlan, type Gallery } from './match-media.ts'
 import { classifyPair, priceReader } from './match-terms.ts'
 
 type State = 'pending' | 'confirmed' | 'excluded'
@@ -90,6 +88,13 @@ export function matchSchema(db: DatabaseSync) {
  a TEXT,b TEXT,day TEXT NOT NULL,PRIMARY KEY(a,b),
  FOREIGN KEY(a,b) REFERENCES match_pairs(a,b) ON DELETE CASCADE
  ) STRICT;
+ -- Preserve observation days for corroborating edges of a group, even
+ -- though only a spanning tree is displayed as individual merge records.
+ INSERT OR IGNORE INTO match_dirty SELECT id FROM listings
+ WHERE NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='match_peer_days');
+ CREATE TABLE IF NOT EXISTS match_peer_days(
+   building TEXT, a TEXT,b TEXT,day TEXT NOT NULL,PRIMARY KEY(building,a,b)
+ ) STRICT;
  CREATE INDEX IF NOT EXISTS image_uses ON image_links(digest);
  CREATE TRIGGER IF NOT EXISTS new_costs AFTER INSERT ON lease_costs BEGIN
  INSERT OR IGNORE INTO match_dirty VALUES(NEW.id); END;
@@ -118,13 +123,18 @@ type Prior = { at: string; day?: string; state: string; automatic: boolean }
 
 // Check both ends, regardless of price. A missing facing must not let one
 // advertisement bridge two differently oriented units on a single floor.
-function uncontested(a: Home, b: Home, homes: Home[]) {
+function uncontested(a: Home, b: Home, homes: Home[], groups: Map<string, Home[]>, peers?: Set<string>) {
+  const local = a.details.source === b.details.source
+  if (a.p.floor == null || b.p.floor == null) return false
+  const visited = new Set<Home[]>([groups.get(a.id)!, groups.get(b.id)!])
   const sources = new Set([a.details.source, b.details.source])
   // Two ads per floor, repeated up the building, can be separate apartments
   // with the same model-room gallery. Never infer a same-portal link there.
   const otherFloors = new Set<number>()
   for (const h of homes) {
     if (h === a || h === b || h.details.kind !== a.details.kind) continue
+    if (local && (h.details.source !== a.details.source || peers?.has(h.id))) continue
+    if (!local && visited.has(groups.get(h.id)!)) continue
     if (
       a.details.source === b.details.source &&
       a.details.source === h.details.source &&
@@ -143,11 +153,12 @@ function uncontested(a: Home, b: Home, homes: Home[]) {
       Math.abs(h.p.area - a.p.area) > 0.050001
     )
       continue
-    const ca = conflicts(h.p, a.p),
-      cb = conflicts(h.p, b.p)
+    const ca = inconsistent(h, a),
+      cb = inconsistent(h, b)
     if (ca && cb) continue
     if (ca !== cb || sources.has(h.details.source)) return false
     sources.add(h.details.source)
+    visited.add(groups.get(h.id)!)
   }
   return true
 }
@@ -164,9 +175,11 @@ function reconcile(
   const byId = new Map(homes.map((h) => [h.id, h]))
   const review = new Map(votes.map((v) => [key(v.a, v.b), v]))
   const visualVeto = new Set<string>()
+  const peers = floorPeers(homes)
+  const localProof = new Set<string>()
+  const proofs: Pair[] = []
   const output: Pair[] = []
-  const pending: Pair[] = [],
-    auto: Pair[] = []
+  const pending: Pair[] = []
   const now = new Date().toISOString()
   const compatible = (a: Home[], b: Home[], automatic: boolean) =>
     a.every((x) =>
@@ -175,7 +188,7 @@ function reconcile(
         return (
           vote?.state !== 'excluded' &&
           !(automatic && (vote?.state === 'pending' || visualVeto.has(key(x.id, y.id)))) &&
-          !conflicts(x.p, y.p)
+          !inconsistent(x, y)
         )
       }),
     )
@@ -183,6 +196,20 @@ function reconcile(
     const left = groups.get(pair.a.id)!,
       right = groups.get(pair.b.id)!
     if (left === right || !compatible(left, right, pair.automatic)) return false
+    // Every same-site pair needs its own proof. In particular a cross-site
+    // match must not bridge two ads that failed their local comparison.
+    if (
+      pair.automatic &&
+      left.some((x) =>
+        right.some(
+          (y) =>
+            x.details.source === y.details.source &&
+            x.details.kind === y.details.kind &&
+            (pair.a.details.source !== pair.b.details.source || !localProof.has(key(x.id, y.id))),
+        ),
+      )
+    )
+      return false
     const group = [...left, ...right]
     for (const h of group) groups.set(h.id, group)
     output.push(pair)
@@ -200,53 +227,88 @@ function reconcile(
       pending.push({ ...pair, state: 'pending' })
     }
   }
-  for (let i = 0; i < homes.length; i++)
-    for (let j = i + 1; j < homes.length; j++) {
-      const a = homes[i],
-        b = homes[j],
-        k = key(a.id, b.id)
-      const vote = review.get(k)
-      if (vote && vote.state !== 'pending') continue
-      if (conflicts(a.p, b.p)) continue
-      const media = mediaEvidence(a, b, homes)
-      const { plan, photos, planConflict } = media
-      if (planConflict) visualVeto.add(k)
-      const score = compare(a.p, b.p, plan)
-      if (!score && !vote) continue
-      const prior = previous.get(k)
+  // Resolve local evidence first. Defer comparisons across portals until
+  // duplicate ads on each portal count as one possible home.
+  const cross: (() => void)[] = []
+  const auto: Pair[] = []
+  function propose(a: Home, b: Home) {
+    const k = key(a.id, b.id)
+    const vote = review.get(k)
+    if (vote && vote.state !== 'pending') return
+    if (inconsistent(a, b)) return
+    const same = a.details.source === b.details.source
+    const cohort = same && peers.get(a.id)?.has(b.id) ? peers.get(a.id) : undefined
+    const { plan, photos, planConflict, similarity } = mediaEvidence(a, b, homes, cohort)
+    if (planConflict) visualVeto.add(k)
+    const prior = previous.get(k)
+    const signature = same && saleSignature(a, b)
+    const saleQuote = signature ? read(a.id, b.id, prior?.day) : undefined
+    const sale = !!saleQuote && saleQuote.rent === saleQuote.otherRent
+    const score = compare(a.p, b.p, plan, sale)
+    if (!score && !vote) return
+    const evaluate = () => {
       const reasons = score?.reasons ?? (JSON.parse(vote!.reasons) as string[])
       const quote =
-        a.details.kind === 'rent' && b.details.kind === 'rent' ? read(a.id, b.id, prior?.day) : undefined
-      const strong = classifyPair(a, b, reasons, quote, uncontested(a, b, homes), photos, planConflict)
-      const automatic = (score?.state === 'auto' || strong) && !vote
-      if (vote?.state === 'pending' && !reasons.includes('manualReview')) reasons.push('manualReview')
+        saleQuote ??
+        (a.details.kind === 'rent' && b.details.kind === 'rent' ? read(a.id, b.id, prior?.day) : undefined)
+      const unique = uncontested(a, b, homes, groups, cohort)
+      const strong = classifyPair(a, b, reasons, quote, unique, photos, planConflict)
+      if (plan && cohort && specificPlan(a, b, homes, cohort)) reasons.push('specificPlan')
       if (
-        !vote &&
-        !automatic &&
-        (a.details.kind !== b.details.kind || (a.details.source === b.details.source && !plan))
+        unique &&
+        !plan &&
+        cohort &&
+        cohort.size >= 3 &&
+        (similarity ?? 0) >= 0.85 &&
+        a.details.source === 'SUUMO' &&
+        a.details.kind === 'rent' &&
+        quote &&
+        repeatedLease(quote, read(a.id, b.id, quote.day, true)) &&
+        specificPlan(a, b, homes, cohort, 0.85)
       )
-        continue
+        reasons.push('repeatLease', 'planSupport')
+      const local = same ? siteEvidence(a, b, reasons, unique, sale, (cohort?.size ?? 0) > 2) : undefined
+      const automatic = !!(score?.state === 'auto' || strong || local?.automatic) && !vote && !planConflict
+      if (vote?.state === 'pending' && !reasons.includes('manualReview')) reasons.push('manualReview')
+      if (!vote && !automatic && (a.details.kind !== b.details.kind || (same && !plan && !local?.suggest)))
+        return
       const pair: Pair = {
         a,
         b,
         state: automatic ? 'confirmed' : 'pending',
         automatic,
-        reasons: JSON.stringify(reasons),
+        reasons: JSON.stringify([...new Set(reasons)]),
         evidenceDay: quote?.day,
         at:
           vote?.at ??
-          (prior?.automatic === automatic && prior?.state === (automatic ? 'confirmed' : 'pending')
+          (prior?.automatic === automatic && prior.state === (automatic ? 'confirmed' : 'pending')
             ? prior.at
             : now),
       }
-      if (automatic) auto.push(pair)
-      else pending.push(pair)
+      if (automatic) {
+        if (same) {
+          localProof.add(k)
+          if (quote) proofs.push(pair)
+        }
+        auto.push(pair)
+      } else pending.push(pair)
     }
-  // Room-number evidence takes precedence over all inferences.
-  const priority = (p: Pair) => (p.reasons.includes('"room"') ? 2 : p.reasons.includes('"photo2"') ? 1 : 0)
-  for (const pair of auto.sort((p, q) => priority(q) - priority(p))) {
-    if (!join(pair)) pending.push({ ...pair, automatic: false, state: 'pending' })
+    if (same) evaluate()
+    else cross.push(evaluate)
   }
+  for (let i = 0; i < homes.length; i++)
+    for (let j = i + 1; j < homes.length; j++) propose(homes[i], homes[j])
+  const priority = (p: Pair) => (p.reasons.includes('"room"') ? 2 : p.reasons.includes('"photo2"') ? 1 : 0)
+  function apply() {
+    for (const pair of auto.sort((p, q) => priority(q) - priority(p))) {
+      if (groups.get(pair.a.id) === groups.get(pair.b.id)) continue
+      if (!join(pair)) pending.push({ ...pair, automatic: false, state: 'pending' })
+    }
+    auto.length = 0
+  }
+  apply()
+  for (const evaluate of cross) evaluate()
+  apply()
   const units = new Map<string, string>()
   for (const group of new Set(groups.values())) {
     const representative = group.map((h) => h.id).sort()[0]
@@ -254,7 +316,10 @@ function reconcile(
   }
   // Show one suggestion per pair of units, favouring explicit undo and the most evidence.
   const seen = new Set<string>()
-  const rank = (p: Pair) => Number(review.has(key(p.a.id, p.b.id))) * 100 + JSON.parse(p.reasons).length
+  const rank = (p: Pair) =>
+    Number(review.has(key(p.a.id, p.b.id))) * 1000 +
+    (p.a.details.source === p.b.details.source ? (p.a.details.source === 'SUUMO' ? 200 : 100) : 0) +
+    JSON.parse(p.reasons).length
   for (const pair of pending.sort((p, q) => rank(q) - rank(p))) {
     const a = groups.get(pair.a.id)!,
       b = groups.get(pair.b.id)!
@@ -263,7 +328,11 @@ function reconcile(
     seen.add(k)
     output.push(pair)
   }
-  return { units, output }
+  return {
+    units,
+    output,
+    extra: proofs.filter((p) => groups.get(p.a.id) === groups.get(p.b.id) && !output.includes(p)),
+  }
 }
 
 export function syncMatches(db: DatabaseSync) {
@@ -294,7 +363,6 @@ export function syncMatches(db: DatabaseSync) {
   // facade tagging and saved the first photo slot first.
   const photos = db.prepare(`SELECT i.listing_id,i.digest,s.pixels,(
       i.digest IN (SELECT digest FROM exterior_photos)
-      OR EXISTS(SELECT 1 FROM image_links x WHERE x.digest=i.digest LIMIT 1 OFFSET 2)
       OR EXISTS(SELECT 1 FROM image_links x JOIN unit_index v ON x.listing_id=v.id
                 WHERE x.digest=i.digest AND v.building<>u.building)
       OR (i.rowid=(SELECT min(rowid) FROM image_links z WHERE z.listing_id=i.listing_id AND z.kind='photo')
@@ -313,15 +381,26 @@ export function syncMatches(db: DatabaseSync) {
   const save = db.prepare('INSERT INTO match_pairs VALUES(?,?,?,?,?,?,?,?)')
   const setUnit = db.prepare('UPDATE unit_index SET unit_id=? WHERE id=? AND unit_id<>?')
   const proof = db.prepare('INSERT INTO match_evidence VALUES(?,?,?)')
+  const peers = db.prepare('SELECT a,b,day FROM match_peer_days WHERE building=?')
+  const clearPeers = db.prepare('DELETE FROM match_peer_days WHERE building=?')
+  const savePeer = db.prepare('INSERT INTO match_peer_days VALUES(?,?,?,?)')
   const previous = new Map<string, Prior>()
   for (const bucket of buckets) {
     for (const r of old.all(bucket))
       previous.set(key(String(r.a), String(r.b)), {
         at: String(r.at),
-        day: r.day ? String(r.day) : undefined,
+        day: r.automatic && r.day ? String(r.day) : undefined,
         state: String(r.state),
         automatic: !!r.automatic,
       })
+    for (const r of peers.all(bucket))
+      previous.set(key(String(r.a), String(r.b)), {
+        at: new Date().toISOString(),
+        day: String(r.day),
+        automatic: true,
+        state: 'confirmed',
+      })
+    clearPeers.run(bucket)
     remove.run(bucket)
   }
   for (const bucket of buckets) {
@@ -343,7 +422,13 @@ export function syncMatches(db: DatabaseSync) {
       lookup
         .get(String(r.listing_id))!
         .photos.push({ digest: String(r.digest), pixels: r.pixels as Uint8Array, shared: !!r.shared })
-    const { units, output } = reconcile(homes, decisions.all(bucket) as unknown as Decision[], previous, read)
+    const { units, output, extra } = reconcile(
+      homes,
+      decisions.all(bucket) as unknown as Decision[],
+      previous,
+      read,
+    )
+    for (const p of extra) savePeer.run(bucket, p.a.id, p.b.id, p.evidenceDay!)
     for (const [id, unit] of units) setUnit.run(unit, id, unit)
     for (const r of output) {
       const search = plain(
@@ -352,7 +437,7 @@ export function syncMatches(db: DatabaseSync) {
           .join(' '),
       )
       save.run(r.a.id, r.b.id, bucket, r.state, +r.automatic, r.reasons, r.at, search)
-      if (r.automatic && r.evidenceDay) proof.run(r.a.id, r.b.id, r.evidenceDay)
+      if (r.evidenceDay) proof.run(r.a.id, r.b.id, r.evidenceDay)
     }
   }
   const assign = db.prepare(assignPages('WHERE m.building=?'))
@@ -361,7 +446,42 @@ export function syncMatches(db: DatabaseSync) {
 }
 
 export function reviewMatch(db: DatabaseSync, input: unknown) {
-  const { a, b, action, state } = record(input)
+  const { a, b, action, state, members } = record(input)
+  if (members !== undefined) {
+    if (
+      action !== 'confirm' ||
+      state !== 'pending' ||
+      a !== undefined ||
+      b !== undefined ||
+      !Array.isArray(members) ||
+      members.length < 3 ||
+      members.some((id) => typeof id !== 'string') ||
+      new Set(members).size !== members.length
+    )
+      throw new ApiError(400, 'invalid_input')
+    const ids = [...members].sort()
+    const building = db.prepare('SELECT building FROM unit_index WHERE id=?').get(ids[0])?.building
+    if (!building) throw new ApiError(409, 'stale_match')
+    const group = suumoGroups(db, String(building)).find(
+      (g) => g.members.length === ids.length && g.members.every((id, i) => id === ids[i]),
+    )
+    if (!group) throw new ApiError(409, 'stale_match')
+    // Record a spanning tree in this write transaction. Every edge can be
+    // undone through the normal review page, without rewriting any listing.
+    const now = new Date().toISOString()
+    const vote = db.prepare("INSERT OR REPLACE INTO match_votes VALUES(?,?,'confirmed',?,?)")
+    const log = db.prepare("INSERT INTO match_log VALUES(?,?,'confirm','pending',?)")
+    for (const link of group.links)
+      if (link.a === ids[0]) {
+        vote.run(link.a, link.b, JSON.stringify(link.reasons), now)
+        log.run(link.a, link.b, now)
+      }
+    db.prepare('INSERT OR IGNORE INTO match_dirty VALUES(?)').run(ids[0])
+    syncMatches(db)
+    const unit = db.prepare('SELECT unit_id FROM unit_index WHERE id=?')
+    if (new Set(ids.map((id) => unit.get(id)?.unit_id)).size !== 1) throw new ApiError(409, 'match_conflict')
+    return { ok: true }
+  }
   if (
     typeof a !== 'string' ||
     typeof b !== 'string' ||
@@ -383,106 +503,6 @@ export function reviewMatch(db: DatabaseSync, input: unknown) {
   const updated = db.prepare('SELECT state FROM match_pairs WHERE a=? AND b=?').get(l, r)
   if (updated?.state !== next) throw new ApiError(409, 'match_conflict')
   return { ok: true }
-}
-
-export function matchPage(db: DatabaseSync, params: URLSearchParams, get: (id: string) => unknown) {
-  const state = params.get('state') ?? 'pending'
-  const method = params.get('method') || 'all'
-  const q = plain((params.get('q') || '').slice(0, 180))
-  const offset = Number(params.get('offset') || 0)
-  const limit = Number(params.get('limit') || 12)
-  if (
-    !['pending', 'confirmed', 'excluded'].includes(state) ||
-    !['all', 'auto', 'manual'].includes(method) ||
-    !Number.isSafeInteger(offset) ||
-    offset < 0 ||
-    !Number.isSafeInteger(limit) ||
-    limit <= 0 ||
-    limit > 40
-  )
-    throw new ApiError(400, 'invalid_input')
-  let filters: PropertyFilters
-  try {
-    filters = parsePropertyFilters(params)
-  } catch {
-    throw new ApiError(400, 'invalid_input')
-  }
-  const filtered = activeFilterCount(filters) > 0
-  const joins = ' JOIN listings x ON p.a=x.id JOIN listings y ON p.b=y.id'
-  let scope = ' WHERE 1'
-  const binds: string[] = []
-  if (q) {
-    scope += ' AND instr(p.search,?)>0'
-    binds.push(q)
-  }
-  const listing = params.get('listing')
-  if (listing) {
-    const unit = 'SELECT id FROM unit_index WHERE unit_id=(SELECT unit_id FROM unit_index WHERE id=?)'
-    scope += ` AND (p.a IN (${unit}) OR p.b IN (${unit}))`
-    binds.push(listing, listing)
-  }
-  if (filtered) {
-    scope += ' AND matches_property_pair(x.details,y.details,?)'
-    binds.push(JSON.stringify(filters))
-  }
-  // Tab badges include both methods. The page total follows the selected
-  // method; the overall automatic count stays global even inside one unit.
-  const byMethod =
-    state === 'confirmed' && method !== 'all' ? (method === 'auto' ? 'p.automatic=1' : 'p.automatic=0') : '1'
-  const counts = { pending: 0, confirmed: 0, excluded: 0 }
-  let total = 0
-  for (const r of db
-    .prepare(
-      `SELECT p.state,count(*) n,count(*) FILTER (WHERE ${byMethod}) selected
-              FROM match_pairs p${filtered ? joins : ''}${scope} GROUP BY p.state`,
-    )
-    .all(...binds)) {
-    counts[r.state as State] = Number(r.n)
-    if (r.state === state) total = Number(r.selected)
-  }
-  const automaticCount = Number(
-    db.prepare("SELECT count(*) n FROM match_pairs WHERE state='confirmed' AND automatic=1").get()?.n,
-  )
-  // The picker spans all tabs and pages, including the side not currently in view.
-  const stations = db
-    .prepare(
-      `
-    SELECT DISTINCT coalesce(json_extract(route.value, '$.station'), json_extract(l.details, '$.station')) AS station
-    FROM (SELECT a AS id FROM match_pairs UNION SELECT b FROM match_pairs) AS sides
-    JOIN listings l USING(id) LEFT JOIN json_each(l.details, '$.routes') route ON true
-  `,
-    )
-    .all()
-    .flatMap((r) => (typeof r.station === 'string' && r.station ? [r.station] : []))
-  // Put watched homes and cross-portal comparisons near the top. Use the
-  // original order for past decisions so the latest merge is easy to undo.
-  const order =
-    state === 'pending'
-      ? `max(x.watch,y.watch) DESC,
-      (json_extract(x.details,'$.source')<>json_extract(y.details,'$.source')) DESC,
-      json_array_length(p.reasons) DESC, p.at DESC,p.a,p.b`
-      : 'p.at DESC,p.a,p.b'
-  const rows = db
-    .prepare(
-      `SELECT p.* FROM match_pairs p${filtered || state === 'pending' ? joins : ''}${scope}
-              AND p.state=? AND ${byMethod} ORDER BY ${order} LIMIT ? OFFSET ?`,
-    )
-    .all(...binds, state, limit, offset)
-  return {
-    counts,
-    stations,
-    automaticCount,
-    total,
-    items: rows.map((r) => ({
-      a: get(String(r.a)),
-      b: get(String(r.b)),
-      state: r.state,
-      automatic: !!r.automatic,
-      reasons: JSON.parse(String(r.reasons)),
-      at: r.at,
-      evidenceDay: db.prepare('SELECT day FROM match_evidence WHERE a=? AND b=?').get(r.a, r.b)?.day,
-    })),
-  }
 }
 
 // One equally weighted observation per resolved home, ward and market segment.

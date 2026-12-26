@@ -8,6 +8,7 @@ import {
   CircleAlert,
   ExternalLink,
   ImageOff,
+  Layers,
   Maximize2,
   RefreshCw,
   Search,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import { ageLabel, direction, errors, useI18n } from './i18n'
+import { ListingId } from './ListingId'
 import { PropertyFilterBar } from './PropertyFilterBar'
 import {
   activeFilterCount,
@@ -33,12 +35,18 @@ const states = ['pending', 'confirmed', 'excluded'] as const
 type State = (typeof states)[number]
 type Action = 'confirm' | 'exclude' | 'undo'
 type Method = 'all' | 'auto' | 'manual'
+const scopes = ['suumo', 'same', 'cross', 'all'] as const
+type Scope = (typeof scopes)[number]
 type Fee = 'managementYen' | 'depositYen' | 'keyMoneyYen'
 type Offer = Listing & Partial<Record<Fee, number | null>>
 type Pair = {
   evidenceDay?: string
   a: Offer
   b: Offer
+  sizeA: number
+  sizeB: number
+  members?: Offer[]
+  links?: { a: string; b: string; reasons: string[]; evidenceDay?: string }[]
   automatic: boolean
   reasons: string[]
   state: State
@@ -46,7 +54,9 @@ type Pair = {
 }
 type Result = {
   counts: Record<State, number>
+  priorityCount: number
   automaticCount: number
+  suumo: { units: number; ads: number; multi: number }
   total: number
   items: Pair[]
   stations: string[]
@@ -58,6 +68,12 @@ type Props = {
   visit: (id: string) => void
 }
 const keyOf = (p: Pair) => p.a.id + '/' + p.b.id
+type ReviewProps = Pick<Props, 'visit'> & {
+  pair: Pair
+  filters?: PropertyFilters
+  decide: (action: Action | 'group', selection: Pair) => void
+  saving: boolean
+}
 
 function Gallery({ listing }: { listing: Listing }) {
   const { t } = useI18n()
@@ -127,18 +143,131 @@ function Gallery({ listing }: { listing: Listing }) {
   )
 }
 
-function ComparePair({
-  pair,
-  filters,
-  visit,
-  decide,
-  saving,
-}: Pick<Props, 'visit'> & {
-  pair: Pair
-  filters?: PropertyFilters
-  decide: (action: Action) => void
-  saving: boolean
-}) {
+function Review(props: ReviewProps) {
+  const { pair, saving, decide, visit, filters } = props
+  const { t, lang } = useI18n()
+  const [sides, setSides] = useState([pair.a, pair.b])
+  const { members } = pair
+  if (!members || members.length < 3 || pair.state !== 'pending') return <ComparePair {...props} />
+  const [a, b] = sides
+  const link = pair.links?.find((p) => (p.a === a.id && p.b === b.id) || (p.a === b.id && p.b === a.id))
+  const flagged = pair.links?.some((p) => p.reasons.some((code) => reviewReasons.has(code)))
+  const count = members.length
+  return (
+    <div className="match-review">
+      <section className="panel match-cluster">
+        <h2>{pair.a.building}</h2>
+        <p className="muted">
+          {t(
+            `SUUMO 内有 ${count} 份挂牌可能属于同一户。选择 A、B 可在下方逐项对照。`,
+            `SUUMO 内の${count}件が同じ住戸の可能性があります。A・Bを選ぶと下で比較できます。`,
+          )}
+        </p>
+        <ul>
+          {members.map((l) => {
+            const preview = l.media.find((m) => m.kind === 'plan') ?? l.media[0]
+            const description = [
+              l.room && '#' + l.room,
+              l.floor != null && l.floor + t(' 楼', '階'),
+              l.area != null && fmt(l.area, 4) + ' ㎡',
+              l.layout,
+              l.direction && direction(l.direction, lang),
+              l.balconyArea != null && t('阳台 ', 'バルコニー ') + fmt(l.balconyArea, 4) + ' ㎡',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+            const quote = last(l.history)
+            return (
+              <li key={l.id}>
+                <div className="match-preview">
+                  {preview ? <img alt="" loading="lazy" src={preview.url} /> : <ImageOff size={17} />}
+                </div>
+                <div className="match-member">
+                  <button className="link" onClick={() => visit(l.id)}>
+                    {l.pageId} <ArrowUpRight size={13} />
+                  </button>
+                  <strong>
+                    {money(quote.yen)} {t('万日元', '万円')}
+                    {l.kind === 'rent' && '/月'}
+                  </strong>
+                  <span>{day(quote)}</span>
+                  <span>{description}</span>
+                  {filters && !matchesProperty(l, filters) && (
+                    <span>{t('未匹配筛选条件', '絞り込み対象外')}</span>
+                  )}
+                </div>
+                <div className="row">
+                  {['A', 'B'].map((name, index) => (
+                    <button
+                      key={name}
+                      disabled={saving}
+                      aria-pressed={sides[index].id === l.id}
+                      aria-label={t(`设 ${l.pageId} 为 ${name}`, `${l.pageId} を ${name} に指定`)}
+                      onClick={() => {
+                        const other = sides[1 - index]
+                        const rest = other.id === l.id ? sides[index] : other
+                        setSides(index ? [rest, l] : [l, rest])
+                      }}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+        {members.some((m) => m.floor == null) && (
+          <div className="match-concerns">
+            <CircleAlert size={16} />
+            <span>
+              {t(
+                '部分挂牌缺少楼层信息，其他楼层也可能有相同户型。',
+                '所在階が不明な掲載があります。別の階にも同じ間取りがある可能性があります。',
+              )}
+            </span>
+          </div>
+        )}
+        {flagged && (
+          <div className="match-concerns">
+            <CircleAlert size={16} />
+            <span>
+              {t(
+                '组内有资料差异或相同规格的其他候选，合并前请核对每份挂牌。',
+                '掲載情報の差異や同条件の別候補があります。統合前に各掲載をご確認ください。',
+              )}
+            </span>
+          </div>
+        )}
+        <div className="between match-actions">
+          <p className="muted">
+            {t(
+              '整组合并包含上方全部挂牌，保留每份报价和图片。',
+              '上記すべてを統合し、各掲載の価格と画像を保持します。',
+            )}
+          </p>
+          <button className="primary" disabled={saving} onClick={() => decide('group', pair)}>
+            <Layers size={16} />
+            {t(`合并全部 ${count} 份为一户`, `${count}件すべてを1戸に統合`)}
+          </button>
+        </div>
+      </section>
+      {link ? (
+        <ComparePair
+          {...props}
+          key={a.id + '/' + b.id}
+          pair={{ ...pair, a, b, reasons: link.reasons, evidenceDay: link.evidenceDay }}
+        />
+      ) : (
+        <p className="match-message">
+          {t('这两份暂无比对记录，请重新选择。', 'この2件の照合記録がありません。選び直してください。')}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function ComparePair({ pair, filters, visit, decide, saving }: ReviewProps) {
   const { t, lang } = useI18n()
   const { a, b, state } = pair
   const sides = [a, b]
@@ -157,6 +286,16 @@ function ComparePair({
     photo1: t('1 张非通用照片吻合', '共通写真を除き1枚一致'),
     photo2: t('至少 2 张非通用照片吻合', '共通写真を除き2枚以上一致'),
     rentPrice: t('采集日租金一致', '収集日の賃料が一致'),
+    salePrice: t('同日售价一致', '同日の販売価格が一致'),
+    repeatLease: t('连续两天租金与三项费用一致', '2日連続で賃料と3費目が一致'),
+    planSupport: t('户型图轮廓相近', '間取り図の形状が近似'),
+    sameSource: t('同平台', '同じ掲載元'),
+    cohort: t('站内有多份同规格挂牌', 'サイト内に同条件の掲載が複数'),
+    specificPlan: t('未见其他户复用此户型图', '別の住戸で同じ間取り図の使用なし'),
+    sameRoute: t('车站和步行时间一致', '駅と徒歩分数が一致'),
+    sameAge: t('楼龄一致', '築年数が一致'),
+    balcony: t('阳台面积一致', 'バルコニー面積が一致'),
+    builtMonth: t('建成年月一致', '築年月が一致'),
     management: t('管理费一致', '管理費が一致'),
     deposit: t('押金一致', '敷金が一致'),
     keyMoney: t('礼金一致', '礼金が一致'),
@@ -194,6 +333,12 @@ function ComparePair({
     [t('车站', '駅'), (l) => route(l).station],
     [t('步行到站', '駅徒歩'), (l) => (route(l).walk == null ? null : route(l).walk + t(' 分钟', '分'))],
   ]
+  if (sides.some((l) => l.balconyArea != null)) {
+    fields.push([
+      t('阳台面积', 'バルコニー面積'),
+      (l) => (l.balconyArea != null ? fmt(l.balconyArea, 4) + ' ㎡' : null),
+    ])
+  }
   if (filters) {
     fields.unshift([
       t('筛选条件', '絞り込み'),
@@ -223,7 +368,9 @@ function ComparePair({
       <div className="between match-caption">
         <h2>
           {state === 'pending'
-            ? t('核对两份档案', '2件の物件を照合')
+            ? pair.members
+              ? t('单独核对 A 和 B', 'A・Bを個別に照合')
+              : t('核对两份档案', '2件の物件を照合')
             : automatic
               ? t('自动合并', '自動統合')
               : state === 'confirmed'
@@ -241,6 +388,15 @@ function ComparePair({
           </time>
         )}
       </div>
+      {state === 'confirmed' && a.pageId === b.pageId && (
+        <div className="match-unit">
+          <ListingId value={a.pageId} compact />
+          <span>{t(`这户共 ${pair.sizeA} 份挂牌`, `この住戸の掲載は計${pair.sizeA}件`)}</span>
+          {pair.sizeA > 2 && (
+            <span>{t('这里显示其中一条合并记录。', '統合履歴のうち1件を表示中です。')}</span>
+          )}
+        </div>
+      )}
       {!!evidence.length && (
         <div className="match-reasons">
           <span>{t('匹配依据', '照合の根拠')}</span>
@@ -276,6 +432,16 @@ function ComparePair({
             <button className="match-title" onClick={() => visit(l.id)}>
               {l.building} <ArrowUpRight size={14} />
             </button>
+            {(state !== 'confirmed' || a.pageId !== b.pageId) && (
+              <div className="match-unit">
+                <ListingId value={l.pageId} compact />
+                {(i ? pair.sizeB : pair.sizeA) > 1 && (
+                  <span>
+                    {t(`含 ${i ? pair.sizeB : pair.sizeA} 份挂牌`, `掲載${i ? pair.sizeB : pair.sizeA}件`)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         ))}
         {sides.map((l) => (
@@ -339,25 +505,27 @@ function ComparePair({
       </div>
       <div className="between match-actions">
         <p className="muted">
-          {t(
-            '合并只关联档案，保留各自报价。合并和排除均可撤销。',
-            '統合後も各物件の掲載価格は残ります。統合・除外は取り消せます。',
-          )}
+          {pair.members
+            ? t('此处的操作只针对当前选择的 A 和 B。', 'ここでの操作は選択中のA・Bのみが対象です。')
+            : t(
+                '合并只关联档案，保留各自报价。合并和排除均可撤销。',
+                '統合後も各物件の掲載価格は残ります。統合・除外は取り消せます。',
+              )}
         </p>
         <div className="row">
           {state === 'pending' ? (
             <>
-              <button className="icon-text" disabled={saving} onClick={() => decide('exclude')}>
+              <button className="icon-text" disabled={saving} onClick={() => decide('exclude', pair)}>
                 <X size={16} />
                 {t('不同户', '別の住戸')}
               </button>
-              <button className="primary" disabled={saving} onClick={() => decide('confirm')}>
+              <button className="primary" disabled={saving} onClick={() => decide('confirm', pair)}>
                 <Check size={17} />
                 {t('同一户', '同じ住戸')}
               </button>
             </>
           ) : (
-            <button className="icon-text" disabled={saving} onClick={() => decide('undo')}>
+            <button className="icon-text" disabled={saving} onClick={() => decide('undo', pair)}>
               <Undo2 size={16} />
               {state === 'confirmed' ? t('撤销合并', '統合を取り消す') : t('撤销排除', '除外を取り消す')}
             </button>
@@ -376,6 +544,8 @@ export default function Matches({ changed, visit, initial }: Props) {
     excluded: t('已排除', '除外済み'),
   }
   const [state, setState] = useState<State>(initial?.state || 'pending')
+  const [scope, setScope] = useState<Scope>(initial ? 'all' : 'suumo')
+  const [priority, setPriority] = useState(!initial)
   const [method, setMethod] = useState<Method>('all')
   const [focus, setFocus] = useState(initial?.listing)
   const [q, search] = useState('')
@@ -386,10 +556,12 @@ export default function Matches({ changed, visit, initial }: Props) {
   const [revision, reload] = useState(0)
   const [snapshot, setSnapshot] = useState<{ key: string; data: Result }>()
   const [failure, fail] = useState<{ key: string; error: unknown }>()
-  const [feedback, notify] = useState<{ action?: Action; error?: Error }>()
+  const [feedback, notify] = useState<{ action?: Action; groupSize?: number; error?: Error }>()
   const [saving, save] = useState(false)
   const query = new URLSearchParams({
     state,
+    scope,
+    ...(scope === 'suumo' && priority ? { priority: '1' } : {}),
     ...(state === 'confirmed' && method !== 'all' ? { method } : {}),
     offset: String(offset),
     limit: String(pageSize),
@@ -443,13 +615,17 @@ export default function Matches({ changed, visit, initial }: Props) {
     page(Math.floor(next / pageSize) * pageSize)
     select(next % pageSize)
   }
-  async function decide(action: Action) {
-    if (!pair || saving) return
+  async function decide(action: Action | 'group', choice: Pair) {
+    if (saving) return
     save(true)
     notify(undefined)
     try {
-      await api<{ ok: true }>('matches', 'POST', { a: pair.a.id, b: pair.b.id, state: pair.state, action })
-      notify({ action })
+      const body =
+        action === 'group'
+          ? { members: choice.members!.map((l) => l.id), state: 'pending', action: 'confirm' }
+          : { a: choice.a.id, b: choice.b.id, state: choice.state, action }
+      await api<{ ok: true }>('matches', 'POST', body)
+      notify(action === 'group' ? { action: 'confirm', groupSize: choice.members!.length } : { action })
       reload((n) => n + 1)
       changed()
     } catch (e) {
@@ -466,6 +642,19 @@ export default function Matches({ changed, visit, initial }: Props) {
     undo: t('已撤销。', '取り消しました。'),
   }
   const placeholder = t('搜索楼名、地址或来源', '建物名・住所・掲載元で検索')
+  const scopeLabels = {
+    suumo: t('SUUMO 站内', 'SUUMO 内'),
+    same: t('所有平台站内', '同一サイト内'),
+    cross: t('跨平台', 'サイト間'),
+    all: t('全部', 'すべて'),
+  }
+  const stats = snapshot?.data.suumo
+  const sourceText = (p: Pair) => {
+    if (p.state === 'confirmed' && p.sizeA > 2 && p.a.pageId === p.b.pageId)
+      return p.a.pageId + ' · ' + t(`共 ${p.sizeA} 份挂牌`, `計${p.sizeA}件の掲載`)
+    if (p.a.source !== p.b.source) return p.a.source + ' · ' + p.b.source
+    return p.a.source + ' · ' + (p.members?.length ?? 2) + t(' 份挂牌', '件の掲載')
+  }
   const methods = { all: t('全部', 'すべて'), auto: t('自动', '自動'), manual: t('人工', '手動') }
   return (
     <div className="match-view">
@@ -473,22 +662,41 @@ export default function Matches({ changed, visit, initial }: Props) {
         <div className="match-summary">
           <ShieldCheck size={18} />
           <strong>
-            {t('全库已自动合并', '全体の自動統合数')}{' '}
-            {snapshot?.data.automaticCount != null ? fmt(snapshot.data.automaticCount) : '–'} {t('对', '組')}
+            {stats
+              ? t(
+                  `SUUMO 站内已将 ${fmt(stats.ads)} 份挂牌合并为 ${fmt(stats.units)} 户`,
+                  `SUUMO 内の掲載${fmt(stats.ads)}件を${fmt(stats.units)}戸に統合`,
+                )
+              : t('SUUMO 站内去重', 'SUUMO 内の重複確認')}
           </strong>
-          <span>
-            {t(
-              '只自动合并把握高的组合，有疑问的留在「待确认」。',
-              '確度の高い組だけを自動統合し、判断が必要な組は「要確認」に残します。',
-            )}
-          </span>
+          {stats && (
+            <span>
+              {t(`其中 ${fmt(stats.multi)} 户有 3 份及以上挂牌`, `うち${fmt(stats.multi)}戸は掲載3件以上`)}
+            </span>
+          )}
         </div>
         <p>
           {t(
-            '双方都有图片时，比对户型图和非通用照片。缺图时，严格核对房源资料、双方在各自平台的候选是否唯一、同日报价和租赁费用。楼层不同的房源不会合并。',
-            '双方に画像がある場合は、間取り図と使い回しを除いた写真を照合します。画像が不足する場合は、物件情報、各掲載元で候補が一つかどうか、同日の価格、賃貸費用を厳しく照合します。所在階が異なる物件は統合しません。',
+            '优先核对同平台挂牌，再做跨平台比对。综合楼层、面积、报价、户型图和照片判断，证据不足时留待确认。',
+            '同じサイト内の掲載を先に照合し、その後サイト間で比較します。所在階・面積・価格・間取り図・写真などで判断し、不確実な場合は確認をお願いします。',
           )}
         </p>
+      </div>
+      <div className="match-method match-scope" role="group" aria-label={t('比对范围', '照合範囲')}>
+        <span>{t('比对范围', '照合範囲')}</span>
+        {scopes.map((s) => (
+          <button
+            key={s}
+            disabled={saving}
+            aria-pressed={scope === s}
+            onClick={() => {
+              setScope(s)
+              reset()
+            }}
+          >
+            {scopeLabels[s]}
+          </button>
+        ))}
       </div>
       {focus && (
         <button
@@ -499,7 +707,7 @@ export default function Matches({ changed, visit, initial }: Props) {
             reset()
           }}
         >
-          {focus.building} · {t('取消限定，查看全部', '絞り込みを解除')} <X size={14} />
+          {focus.pageId} · {focus.building} · {t('取消房源限定', '物件の絞り込みを解除')} <X size={14} />
         </button>
       )}
       <div className="between match-tools">
@@ -531,6 +739,7 @@ export default function Matches({ changed, visit, initial }: Props) {
               maxLength={160}
               onChange={(e) => {
                 search(e.target.value)
+                if (e.target.value.trim()) setPriority(false)
                 reset()
               }}
             />
@@ -554,11 +763,41 @@ export default function Matches({ changed, visit, initial }: Props) {
             onChange={changeFilters}
             note={t(
               '任一份挂牌同时满足所选条件即可显示。',
-              'どちらか一方の掲載物件がすべての条件を満たす組を表示します。',
+              'いずれかの掲載物件がすべての条件を満たす組を表示します。',
             )}
           />
         </fieldset>
       </div>
+      {scope === 'suumo' && state === 'pending' && (
+        <div className="match-method" role="group" aria-label={t('核对顺序', '確認の優先度')}>
+          <button
+            disabled={saving}
+            aria-pressed={priority}
+            onClick={() => {
+              setPriority(true)
+              reset()
+            }}
+          >
+            {t('优先核对', '優先確認')} {result ? fmt(result.priorityCount) : '–'}
+          </button>
+          <button
+            disabled={saving}
+            aria-pressed={!priority}
+            onClick={() => {
+              setPriority(false)
+              reset()
+            }}
+          >
+            {t('全部候选', '全候補')} {result ? fmt(result.counts.pending) : '–'}
+          </button>
+          <small>
+            {t(
+              '优先显示楼层已知、报价或照片吻合的候选，以及撤销过的记录。',
+              '所在階が判明し価格や写真が一致する候補と、取り消し済みの記録を優先します。',
+            )}
+          </small>
+        </div>
+      )}
       {state === 'confirmed' && (
         <div className="match-method" role="group" aria-label={t('合并方式', '統合方法')}>
           <span>{t('合并方式', '統合方法')}</span>
@@ -576,11 +815,24 @@ export default function Matches({ changed, visit, initial }: Props) {
               {methods[m]}
             </button>
           ))}
+          {snapshot && (
+            <small>
+              {t(
+                `全库共 ${fmt(snapshot.data.automaticCount)} 条自动合并记录，每条可单独撤销。`,
+                `全体の自動統合は${fmt(snapshot.data.automaticCount)}件です。履歴ごとに取り消せます。`,
+              )}
+            </small>
+          )}
         </div>
       )}
       {feedback?.action && (
         <p role="status" className="match-message">
-          {success[feedback.action]}
+          {feedback.groupSize
+            ? t(
+                `已将 ${feedback.groupSize} 份挂牌合并为一户，可在「已合并」逐条撤销。`,
+                `${feedback.groupSize}件を1戸に統合しました。「統合済み」から個別に取り消せます。`,
+              )
+            : success[feedback.action]}
         </p>
       )}
       {feedback?.error && (
@@ -603,12 +855,17 @@ export default function Matches({ changed, visit, initial }: Props) {
         <div className="no-hit">{t('读取中…', '読み込み中…')}</div>
       ) : !pair ? (
         <div className="panel no-hit">
-          {q.trim() || filtered
+          {scope === 'suumo' && state === 'pending' && priority && result.counts.pending > 0
             ? t(
-                '未找到匹配结果，请调整搜索或筛选条件。',
-                '該当する組はありません。検索語や絞り込み条件を変更してください。',
+                '暂无优先核对项。可切换到「全部候选」查看其他挂牌。',
+                '優先確認の対象がありません。「全候補」で他の掲載を確認できます。',
               )
-            : t('当前没有此类记录。', 'この状態の記録はありません。')}
+            : q.trim() || filtered
+              ? t(
+                  '未找到匹配结果，请调整搜索或筛选条件。',
+                  '該当する組はありません。検索語や絞り込み条件を変更してください。',
+                )
+              : t('当前没有此类记录。', 'この状態の記録はありません。')}
         </div>
       ) : (
         <div className="match-work">
@@ -623,7 +880,8 @@ export default function Matches({ changed, visit, initial }: Props) {
                 <ChevronLeft size={17} />
               </button>
               <span>
-                {offset + 1}–{offset + result.items.length} / {fmt(result.total)} {t('对', '組')}
+                {offset + 1}–{offset + result.items.length} / {fmt(result.total)}{' '}
+                {state === 'pending' ? t('组', '組') : t('条', '件')}
               </span>
               <button
                 className="icon"
@@ -647,7 +905,7 @@ export default function Matches({ changed, visit, initial }: Props) {
                     {state === 'confirmed' && (
                       <b className="match-method-label">{p.automatic ? methods.auto : methods.manual}</b>
                     )}
-                    {p.a.source} · {p.b.source}
+                    {sourceText(p)}
                   </span>
                   <span>
                     {[
@@ -679,7 +937,9 @@ export default function Matches({ changed, visit, initial }: Props) {
               >
                 {result.items.map((p, i) => (
                   <option value={i} key={keyOf(p)}>
-                    {offset + i + 1}/{result.total} · {p.a.building} {p.a.room || ''}
+                    {offset + i + 1}/{result.total} ·{' '}
+                    {(p.members || (p.state === 'confirmed' && p.sizeA > 2)) && sourceText(p) + ' · '}
+                    {p.a.building} {p.a.room || ''}
                   </option>
                 ))}
               </select>
@@ -693,7 +953,7 @@ export default function Matches({ changed, visit, initial }: Props) {
               </button>
             </div>
           </section>
-          <ComparePair
+          <Review
             key={keyOf(pair)}
             pair={pair}
             filters={filtered ? filters : undefined}

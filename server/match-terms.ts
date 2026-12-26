@@ -35,8 +35,9 @@ export function priceReader(db: DatabaseSync) {
   WHERE x.listing_id=? AND y.listing_id=? AND x.origin='daily' AND y.origin='daily'`
   const latest = db.prepare(base + ' ORDER BY x.date DESC LIMIT 1')
   const dated = db.prepare(base + ' AND x.date=?')
-  return (a: string, b: string, day?: string) =>
-    (day ? dated.get(a, b, day) : latest.get(a, b)) as Snapshot | undefined
+  const yesterday = db.prepare(base + " AND x.date=date(?,'-1 day')")
+  return (a: string, b: string, day?: string, previous = false) =>
+    (day ? (previous ? yesterday : dated).get(a, b, day) : latest.get(a, b)) as Snapshot | undefined
 }
 
 // The same unit can later be repriced on one site. Carry the evidence day
@@ -61,7 +62,7 @@ export function classifyPair(
   let fees = 0,
     conflict = false
   if (quote) {
-    reasons.push(samePrice ? 'rentPrice' : 'priceConflict')
+    reasons.push(samePrice ? (a.details.kind === 'sale' ? 'salePrice' : 'rentPrice') : 'priceConflict')
     for (const k of ['management', 'deposit', 'keyMoney'] as const) {
       const x = quote[k],
         y = quote[`${k}B`]

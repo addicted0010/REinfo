@@ -152,6 +152,7 @@ export function compare(
   a: Profile,
   b: Profile,
   plan?: 'plan' | 'planSimilar',
+  saleCandidate = false,
 ): { state: 'auto' | 'pending'; reasons: string[] } | null {
   if (conflicts(a, b)) return null
   const address = !!(a.town && b.town && a.numbers.length && b.numbers.length)
@@ -166,7 +167,7 @@ export function compare(
   const structural = area && floor && layout
   const visual =
     area && (floor || layout) && (plan === 'plan' || (plan === 'planSimilar' && (address || location)))
-  if (!room && !structural && !visual) return null
+  if (!room && !structural && !visual && !saleCandidate) return null
   const reasons = ['building']
   if (address) reasons.push('address')
   if (room) reasons.push('room')

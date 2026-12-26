@@ -464,11 +464,15 @@ export class Store {
     return this.db
       .prepare(
         `WITH ready AS MATERIALIZED (
-      SELECT p.rowid priority,p.a,p.b FROM match_pairs p WHERE p.state='pending'
+      SELECT p.rowid priority,p.a,p.b,
+        json_extract(x.details,'$.source')=json_extract(y.details,'$.source') same_source
+      FROM match_pairs p JOIN listings x ON x.id=p.a JOIN listings y ON y.id=p.b WHERE p.state='pending'
       AND EXISTS (SELECT 1 FROM image_jobs WHERE listing_id=p.a)
       AND EXISTS (SELECT 1 FROM image_jobs WHERE listing_id=p.b)
     ), focus AS (
-      SELECT id,min(priority) priority FROM (SELECT a id,priority FROM ready UNION ALL SELECT b,priority FROM ready)
+      SELECT id,min(priority) priority,max(same_source) same_source FROM (
+        SELECT a id,priority,same_source FROM ready UNION ALL SELECT b,priority,same_source FROM ready
+      )
       GROUP BY id
     ), possible AS (
       SELECT u.id,u.building,json_extract(l.details,'$.floor') floor,json_extract(l.details,'$.area') area,
@@ -476,18 +480,20 @@ export class Store {
       JOIN listings l USING(id) JOIN image_jobs j ON u.id=j.listing_id AND j.slot=0
       WHERE u.building NOT LIKE '!%' AND floor IS NOT NULL AND area IS NOT NULL AND layout IS NOT NULL
       AND l.id LIKE 'suumo-%'
-    ), paired AS (
-      SELECT min(id) first,max(id) second FROM possible GROUP BY building,floor,area,kind,layout HAVING count(*)=2
     ), plans AS MATERIALIZED (
-      SELECT first id,first batch FROM paired UNION ALL SELECT second,first FROM paired
+      SELECT id,batch FROM (
+        SELECT id,min(id) OVER peers batch,count(*) OVER peers copies FROM possible
+        WINDOW peers AS (PARTITION BY building,floor,area,kind,layout)
+      ) WHERE copies>=2
     )
     SELECT j.listing_id,j.slot,j.url,j.kind FROM image_jobs j JOIN listings l ON l.id=j.listing_id
     LEFT JOIN sale_details d ON j.listing_id=d.listing_id
-    LEFT JOIN focus f ON f.id=l.id LEFT JOIN (SELECT id,min(batch) batch FROM plans GROUP BY id) s ON s.id=CASE WHEN j.slot=0 THEN l.id END
+    LEFT JOIN focus f ON f.id=l.id LEFT JOIN plans s ON s.id=CASE WHEN j.slot=0 THEN l.id END
     WHERE j.state='pending' AND (j.attempted IS NULL OR j.attempted<?) ${sourceFilter}
     ORDER BY (j.listing_id GLOB 'suumo-nc-*' AND d.state IS NULL),l.watch DESC,
-      CASE WHEN f.priority IS NOT NULL AND j.url NOT LIKE '%_go.jpg' THEN 0
-      WHEN s.id IS NOT NULL THEN 1 WHEN d.state='read' THEN 2 ELSE 3 END,
+      CASE WHEN f.same_source AND j.url NOT LIKE '%_go.jpg' THEN 0
+      WHEN s.id IS NOT NULL THEN 1 WHEN f.priority IS NOT NULL AND j.url NOT LIKE '%_go.jpg' THEN 2
+      WHEN d.state='read' THEN 3 ELSE 4 END,
       f.priority,s.batch,CASE WHEN f.priority IS NOT NULL THEN j.slot END,
       CASE WHEN j.slot=0 THEN j.rowid WHEN j.slot=1 THEN j.rowid*4 ELSE j.rowid*16 END,j.rowid LIMIT ?`,
       )

@@ -73,7 +73,7 @@ function closePhoto(a: Visual, b: Visual) {
 // marked known facade slots and digests used on unrelated ads. Keep them
 // in the comparison set so they can still veto compressed copies elsewhere.
 // Count visually distinct pairs once, even when a gallery repeats variants.
-export function mediaEvidence(a: Gallery, b: Gallery, building: Gallery[]) {
+export function mediaEvidence(a: Gallery, b: Gallery, building: Gallery[], peers?: Set<string>) {
   let plan: 'plan' | 'planSimilar' | undefined
   let best: number | undefined
   for (const x of a.plans)
@@ -92,12 +92,35 @@ export function mediaEvidence(a: Gallery, b: Gallery, building: Gallery[]) {
     if (!y) continue
     if (
       building.some(
-        (h) => h.id !== a.id && h.id !== b.id && h.photos.some((p) => closePhoto(x, p) || closePhoto(y, p)),
+        (h) =>
+          h.id !== a.id &&
+          h.id !== b.id &&
+          h.photos.some((p) => (p.shared || !peers?.has(h.id)) && (closePhoto(x, p) || closePhoto(y, p))),
       )
     )
       continue
     matching.push(x)
     if (matching.length === 2) break
   }
-  return { plan, planConflict: best != null && best < 0.79, photos: matching.length }
+  return { plan, similarity: best, planConflict: best != null && best < 0.79, photos: matching.length }
+}
+
+// A floor plan reused by a different apartment is a model, not independent
+// evidence for an inferred match. Check compressed copies as well as hashes.
+export function specificPlan(
+  a: Gallery,
+  b: Gallery,
+  building: Gallery[],
+  peers: Set<string>,
+  threshold = 0.985,
+) {
+  return !building.some(
+    (h) =>
+      !peers.has(h.id) &&
+      h.plans.some(
+        (x) =>
+          x.pixels &&
+          [...a.plans, ...b.plans].some((y) => y.pixels && inkCosine(x.pixels!, y.pixels) >= threshold),
+      ),
+  )
 }

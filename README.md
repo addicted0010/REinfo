@@ -39,7 +39,7 @@ The picker shows stations in the current data. Multiple selections match any one
 | View | How it works |
 | --- | --- |
 | Listings and map | Search by building or station, save favorites, inspect price history, and attach photos and floor plans. Approximate block locations use dashed markers. |
-| Duplicate review | Compare addresses, room details, fees, floor plans, and photos. Strong matches group automatically. You can review uncertain pairs and undo decisions. Each listing keeps its own history. |
+| Duplicate review | Compare addresses, room details, fees, floor plans, and photos. The app groups strong matches within each site before comparing across sites. Review starts with SUUMO. Compare any two ads in a suggested group or confirm the whole group. Each link can be undone and each ad keeps its own history. |
 | New homes | Follow new condominium sales phases and detached houses separately. A project's advertised range may span multiple units. |
 | Market and rent samples | Compare ward-level asking-price medians after filtering and grouping by unit. Explore a separate, attributed rental sample or run a rent-versus-buy calculation. |
 | Collection status | Check each source's last run, coverage, failures, and the number of images waiting to download. |
