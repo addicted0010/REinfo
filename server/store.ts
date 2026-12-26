@@ -6,6 +6,7 @@ import { newBuildSchema, saveNewBuilds, newBuildList } from './new-builds.ts'
 import type { NewCondo } from './new-condo.ts'
 import { matchSchema, reviewMatch, syncMatches, matchPage, unitTotals } from './matching.ts'
 import { collectionSchema, report, type Batch, type JobImage } from './collection-schema.ts'
+import type { RequestResource, RequestResult } from './request-log.ts'
 import type { Capture } from './suumo.ts'
 import { detailProgress, detailWork, saveDetail, type SaleTarget } from './detail-queue.ts'
 import { saleDetail } from './sale-detail.ts'
@@ -289,6 +290,34 @@ export class Store {
     this.db
       .prepare('INSERT OR REPLACE INTO collection_errors(day,source,ward,kind,message) VALUES (?,?,?,?,?)')
       .run(b.day, b.source, b.ward, b.kind, message.slice(0, 190))
+  }
+  pruneRequests(day: string) {
+    this.check()
+    this.db.prepare("DELETE FROM suumo_requests WHERE day<date(?,'-29 days')").run(day)
+  }
+  startRequest(day: string, started: number, resource: RequestResource, attempt: number) {
+    this.check()
+    return this.db
+      .prepare('INSERT INTO suumo_requests(day,started_ms,resource,attempt) VALUES(?,?,?,?)')
+      .run(day, started, resource, attempt).lastInsertRowid
+  }
+  finishRequest(id: number | bigint, result: RequestResult) {
+    this.check()
+    this.db
+      .prepare(
+        `UPDATE suumo_requests SET status=?,elapsed_ms=?,bytes=?,outcome=?,code=?,
+      retry_after_ms=?,parse_issue=? WHERE id=?`,
+      )
+      .run(
+        result.status,
+        result.elapsedMs,
+        result.bytes,
+        result.outcome,
+        result.code,
+        result.retryAfterMs,
+        result.parseIssue,
+        id,
+      )
   }
   paused(host: string) {
     return this.db.prepare('SELECT reason FROM site_pause WHERE host=? AND until_ms>?').get(host, Date.now())

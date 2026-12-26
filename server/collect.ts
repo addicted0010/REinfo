@@ -127,22 +127,23 @@ export async function run(root = dir) {
               : s.kind === 'house'
                 ? newHouseUrl(s.ward, page)
                 : suumoUrl(s.ward, s.kind, page)
-          const html = await reader.text(url)
-          check()
-          const snapshot = (result: { total: number; skipped: number }) => {
-            b.total = result.total
-            b.skipped = result.skipped
-            archive(root, b, html)
-          }
-          if (s.kind === 'condo' || s.kind === 'house') {
-            const result = (s.kind === 'condo' ? newCondoPage : newHousePage)(html, s.ward, page)
-            snapshot(result)
-            log(b.source, s.ward, s.kind, page, b.total, store.captureNew(b, result.rows))
-          } else {
-            const result = suumoPage(html, s.ward, s.kind, day, page)
-            snapshot(result)
-            log(b.source, s.ward, s.kind, page, b.total, store.capture(b, result.rows))
-          }
+          await reader.text(url, (html) => {
+            check()
+            const snapshot = (result: { total: number; skipped: number }) => {
+              b.total = result.total
+              b.skipped = result.skipped
+              archive(root, b, html)
+            }
+            if (s.kind === 'condo' || s.kind === 'house') {
+              const result = (s.kind === 'condo' ? newCondoPage : newHousePage)(html, s.ward, page)
+              snapshot(result)
+              log(b.source, s.ward, s.kind, page, b.total, store.captureNew(b, result.rows))
+            } else {
+              const result = suumoPage(html, s.ward, s.kind, day, page)
+              snapshot(result)
+              log(b.source, s.ward, s.kind, page, b.total, store.capture(b, result.rows))
+            }
+          })
           if (page >= maxPages && b.total > page) fail(b, Error('daily page limit'))
         } catch (e) {
           s.stop = true
@@ -167,36 +168,38 @@ export async function run(root = dir) {
     const targets = store.detailWork(day)
     for (const target of targets) {
       check()
-      let html: string
       try {
-        html = (await reader.read(target.url)).toString('utf8')
-      } catch (e) {
-        const message = errorText(e)
-        if (/^suumo\.jp (redirected|HTTP (404|410))$/.test(message)) {
-          store.missSaleDetail(target.id, day, 'missing')
-          missing++
-          // A single redirect can mean an expired ad. Repeated redirects
-          // can indicate a site-wide change. Stop instead of spending the batch.
-          consecutive = message.endsWith('redirected') ? consecutive + 1 : 0
-          if (consecutive >= 3) {
-            fail(batch, e)
-            break
-          }
-          continue
-        }
-        fail(batch, e)
-        break
-      }
-      check()
-      archive(root, { ...batch, kind: target.id, page: 1 }, html)
-      try {
-        store.saveSaleDetail(target, day, html)
+        await reader.text(target.url, (html) => {
+          check()
+          archive(root, { ...batch, kind: target.id, page: 1 }, html)
+          store.saveSaleDetail(target, day, html)
+        })
         read++
         consecutive = 0
       } catch (e) {
-        if (!errorText(e).startsWith('SUUMO ')) throw e
-        store.missSaleDetail(target.id, day, 'failed')
-        failed++
+        const message = errorText(e)
+        if (/^suumo\.jp HTTP (404|410)$/.test(message)) {
+          store.missSaleDetail(target.id, day, 'missing')
+          missing++
+          consecutive = 0
+          continue
+        }
+        if (message === 'suumo.jp redirected to building') {
+          store.missSaleDetail(target.id, day, 'missing')
+          missing++
+        } else if (message.startsWith('SUUMO ')) {
+          store.missSaleDetail(target.id, day, 'failed')
+          failed++
+        } else if (
+          /^suumo\.jp (redirect|missing-canonical|incomplete-detail|invalid-content)$/.test(message)
+        ) {
+          // This may be an interstitial. Leave the ad eligible for tomorrow,
+          // and never infer that it expired based on this response.
+          failed++
+        } else {
+          fail(batch, e)
+          break
+        }
         if (++consecutive >= 3) {
           fail(batch, e)
           break
@@ -259,6 +262,7 @@ export async function run(root = dir) {
   }
   try {
     check()
+    store.pruneRequests(day)
     expire(root, day)
     log('start', day)
     const listingTasks = Promise.allSettled([towers(), rehouse(), suumo()]).finally(() => {

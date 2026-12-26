@@ -1,7 +1,9 @@
 import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net'
-import { setTimeout as delay } from 'node:timers/promises'
+import timers from 'node:timers/promises'
 import robots from 'robots-parser'
 import type { Store } from './store.ts'
+import { networkCode, parseIssue, requestResource, type RequestResult } from './request-log.ts'
+import { pageProblem, redirectKind } from './suumo-response.ts'
 import { validImage } from './suumo.ts'
 import { mkdirSync, readdirSync, rmSync, writeFileSync, renameSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
@@ -9,6 +11,8 @@ import { join } from 'node:path'
 import type { Batch } from './collection-schema.ts'
 
 const agent = 'REInfo/0.3 (personal property monitor)'
+class TransientError extends Error {}
+
 const gaps = new Map([
   ['suumo.jp', 20000],
   ['towers.select', 6000],
@@ -47,14 +51,57 @@ export class PublicReader {
     setDefaultAutoSelectFamilyAttemptTimeout(4000)
   }
 
-  private async bytes(u: URL, resource: 'robots' | 'page' | 'image') {
+  private async bytes(
+    u: URL,
+    resource: 'robots' | 'page' | 'image',
+    attempt: number,
+    consume?: (html: string) => void,
+  ) {
     const host = u.hostname
     const refusal = this.store.paused(host)
     if (refusal) throw Error(host + ' paused: ' + refusal)
     const ms = this.next.get(host) ?? 0
-    if (ms > Date.now()) await delay(ms - Date.now())
+    if (ms > Date.now()) await timers.setTimeout(ms - Date.now())
     const gap = Math.max(gaps.get(host)!, 1000 * (this.rules.get(host)?.getCrawlDelay('REInfo') || 0))
+    const started = Date.now()
+    const kind = requestResource(u, resource)
+    const id = kind && this.store.startRequest(tokyoDay(new Date(started)), started, kind, attempt)
+    const result: RequestResult = {
+      status: null,
+      elapsedMs: 0,
+      bytes: 0,
+      outcome: 'network',
+      code: null,
+      retryAfterMs: null,
+      parseIssue: null,
+    }
     this.next.set(host, Date.now() + gap)
+    try {
+      const body = await this.download(u, resource, result)
+      result.elapsedMs = Math.max(0, Date.now() - started)
+      result.outcome = 'ok'
+      // Keep the response and the validation of that very page together.
+      // A concurrent image download cannot take ownership of this request.
+      try {
+        consume?.(body.toString('utf8'))
+      } catch (error) {
+        result.parseIssue = parseIssue(error)
+        throw error
+      }
+      return body
+    } catch (error) {
+      if (result.outcome !== 'network') throw error
+      result.code = networkCode(error)
+      const Failure = /^(CERT_|ERR_TLS|AbortError)/.test(result.code) ? Error : TransientError
+      throw new Failure(host + ' network ' + result.code, { cause: error })
+    } finally {
+      if (result.outcome !== 'ok') result.elapsedMs = Math.max(0, Date.now() - started)
+      if (id != null) this.store.finishRequest(id, result)
+    }
+  }
+
+  private async download(u: URL, resource: 'robots' | 'page' | 'image', result: RequestResult) {
+    const host = u.hostname
     const response = await fetch(u, {
       headers: {
         'User-Agent': agent,
@@ -70,12 +117,32 @@ export class PublicReader {
       redirect: 'manual',
       signal: AbortSignal.timeout(45000),
     })
+    result.status = response.status
+    const retry = response.headers.get('retry-after')
+    if (retry) {
+      const ms = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now()
+      if (Number.isSafeInteger(ms)) result.retryAfterMs = Math.max(0, ms)
+    }
+    const retryAt = Math.min(Number.MAX_SAFE_INTEGER, Date.now() + (result.retryAfterMs ?? 0))
+    const reject = (problem: string): never => {
+      result.outcome = problem
+      if (problem === 'maintenance')
+        this.store.pause(host, 'maintenance', Math.max(Date.now() + 3600000, retryAt))
+      if (problem === 'verification') this.store.pause(host, 'verification required', Number.MAX_SAFE_INTEGER)
+      throw Error(
+        host +
+          ' ' +
+          (problem === 'verification'
+            ? 'verification required'
+            : problem === 'listing-redirect'
+              ? 'redirected to building'
+              : problem),
+      )
+    }
     if (
       [401, 403, 429].includes(response.status) ||
       (response.status === 503 && response.headers.has('retry-after'))
     ) {
-      const retry = response.headers.get('retry-after') || '0'
-      const retryAt = Number.isFinite(+retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry) || 0
       this.store.pause(
         host,
         'HTTP ' + response.status,
@@ -87,37 +154,54 @@ export class PublicReader {
       )
     }
     if (!response.ok || !response.body) {
-      await response.body?.cancel()
+      await response.body?.cancel().catch(() => {})
       if (resource === 'robots' && response.status === 404) return Buffer.alloc(0)
-      if (response.status >= 300 && response.status < 400) throw Error(host + ' redirected')
-      throw Error(host + ' HTTP ' + response.status)
+      if (response.status >= 300 && response.status < 400)
+        reject(redirectKind(u, response.headers.get('location')))
+      if (response.ok) reject('invalid-content')
+      result.outcome = 'http'
+      const Failure = [500, 502, 503, 504].includes(response.status) ? TransientError : Error
+      throw new Failure(host + ' HTTP ' + response.status)
     }
     const size = resource === 'image' ? 8e6 : resource === 'robots' ? 1e6 : 14e6
     const chunks: Buffer[] = []
-    let n = 0
     for await (const chunk of response.body) {
-      n += chunk.length
-      if (n > size) throw Error('response too large')
+      result.bytes += chunk.length
+      if (result.bytes > size) reject('too-large')
       chunks.push(Buffer.from(chunk))
     }
     const buffer = Buffer.concat(chunks)
-    const htmlInsteadOfImage =
-      resource === 'image' &&
-      (/^text\/html/i.test(response.headers.get('content-type') || '') ||
-        /^\s*<(?:!doctype\s+html|html\b)/i.test(buffer.toString('utf8', 0, 160)))
-    if (
-      htmlInsteadOfImage ||
-      (resource !== 'image' &&
-        /captcha-delivery\.com|<title[^>]*>\s*(Access Denied|Just a moment|Forbidden)|ロボットではないことを確認/i.test(
-          buffer.toString('utf8', 0, 8000),
-        ))
+    const mime = response.headers.get('content-type')
+    if (resource === 'page' && host === 'suumo.jp') {
+      const problem = pageProblem(u, mime, buffer)
+      if (problem) reject(problem)
+    } else if (resource === 'image') {
+      if (
+        /^text\/html/i.test(mime || '') ||
+        /^\s*<(?:!doctype\s+html|html\b)/i.test(buffer.toString('utf8', 0, 160))
+      )
+        reject('verification')
+    } else if (
+      /captcha-delivery\.com|<title[^>]*>\s*(Access Denied|Just a moment|Forbidden)|ロボットではないことを確認/i.test(
+        buffer.toString('utf8', 0, 8000),
+      )
     ) {
-      this.store.pause(host, 'verification required', Number.MAX_SAFE_INTEGER)
-      throw Error(host + ' verification required')
+      reject('verification')
     }
+    if (resource === 'robots' && /<html|<!doctype/i.test(buffer.toString('utf8'))) reject('invalid-content')
     return buffer
   }
-  async read(raw: string, image = false) {
+
+  read(raw: string, image = false) {
+    return this.request(raw, image, { robots: 0, page: 0 })
+  }
+
+  private async request(
+    raw: string,
+    image: boolean,
+    attempts: { robots: number; page: number },
+    consume?: (html: string) => void,
+  ) {
     const u = new URL(raw)
     const host = u.hostname
     if (
@@ -131,9 +215,8 @@ export class PublicReader {
       throw Error('unsupported source')
     if (!this.rules.has(host)) {
       const url = new URL('/robots.txt', u)
-      const bytes = await this.bytes(url, 'robots')
+      const bytes = await this.bytes(url, 'robots', ++attempts.robots)
       const body = bytes.toString('utf8')
-      if (/<html|<!doctype/i.test(body)) throw Error('unexpected robots response')
       const policy = robots(url.href, body)
       this.rules.set(host, policy)
       this.next.set(
@@ -142,18 +225,23 @@ export class PublicReader {
       )
     }
     if (!this.rules.get(host)?.isAllowed(u.href, 'REInfo')) throw Error(host + ' path disallowed')
-    return this.bytes(u, image ? 'image' : 'page')
+    return this.bytes(u, image ? 'image' : 'page', ++attempts.page, consume)
   }
-  async text(url: string) {
+  async text(url: string, consume?: (html: string) => void) {
+    const attempts = { robots: 0, page: 0 }
+    const detail = requestResource(new URL(url), 'page') === 'detail'
     for (let attempt = 0; ; attempt++) {
       try {
-        return (await this.read(url)).toString('utf8')
+        return (await this.request(url, false, attempts, consume)).toString('utf8')
       } catch (error) {
-        const transient =
-          error instanceof Error &&
-          (/^fetch failed$| HTTP 50[0234]$|terminated/.test(error.message) || error.name === 'TimeoutError')
-        if (!transient || attempt >= 2 || this.store.paused(new URL(url).hostname)) throw error
-        await delay(30_000 * (attempt + 1))
+        if (
+          detail ||
+          !(error instanceof TransientError) ||
+          attempt >= 2 ||
+          this.store.paused(new URL(url).hostname)
+        )
+          throw error
+        await timers.setTimeout(30_000 * (attempt + 1))
       }
     }
   }

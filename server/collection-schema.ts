@@ -64,6 +64,13 @@ export function collectionSchema(db: DatabaseSync) {
  ) STRICT;
  CREATE TABLE IF NOT EXISTS capture_lease(name TEXT PRIMARY KEY,pid INTEGER,beat INTEGER) STRICT;
  CREATE TABLE IF NOT EXISTS site_pause(host TEXT PRIMARY KEY,reason TEXT,until_ms INTEGER) STRICT;
+ CREATE TABLE IF NOT EXISTS suumo_requests(
+   id INTEGER PRIMARY KEY, day TEXT NOT NULL, started_ms INTEGER NOT NULL,
+   resource TEXT NOT NULL CHECK(resource IN ('list','detail','robots','image','image-robots')),
+   attempt INTEGER NOT NULL CHECK(attempt>0), status INTEGER, elapsed_ms INTEGER, bytes INTEGER,
+   outcome TEXT NOT NULL DEFAULT 'pending', code TEXT, retry_after_ms INTEGER, parse_issue TEXT
+ ) STRICT;
+ CREATE INDEX IF NOT EXISTS suumo_requests_day ON suumo_requests(day);
  `)
   // Existing user uploads keep their original link IDs.
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='media'").get()) {

@@ -9,8 +9,17 @@ export const dailyDetailLimit = 540
 export type SaleTarget = Details & { id: string }
 
 function detailUsed(db: DatabaseSync, day: string) {
+  // A timeout or access restriction consumes a request even without a parsed
+  // record. The old count still covers previous days without a request log.
   return Number(
-    db.prepare("SELECT count(*) n FROM sale_details WHERE checked=? AND state!='archive'").get(day)?.n,
+    db
+      .prepare(
+        `SELECT max(
+    (SELECT count(*) FROM sale_details WHERE checked=? AND state!='archive'),
+    (SELECT count(*) FROM suumo_requests WHERE day=? AND resource='detail')
+  ) n`,
+      )
+      .get(day, day)!.n,
   )
 }
 
