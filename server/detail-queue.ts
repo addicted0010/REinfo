@@ -4,8 +4,8 @@ import type { saleDetail } from './sale-detail.ts'
 import type { ImageSource } from './suumo.ts'
 
 // The same reader handles lists and details serially. At 20 seconds apart
-// a full batch takes about two hours, longer if the host requires it.
-export const dailyDetailLimit = 360
+// a full batch takes about three hours, longer if the host requires it.
+export const dailyDetailLimit = 540
 export type SaleTarget = Details & { id: string }
 
 function detailUsed(db: DatabaseSync, day: string) {

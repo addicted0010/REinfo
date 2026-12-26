@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
+import { dailyDetailLimit } from './detail-queue.ts'
 import { saleDetail } from './sale-detail.ts'
 import { Store } from './store.ts'
 import type { Capture } from './suumo.ts'
@@ -248,12 +249,13 @@ function resale(n: number, date: string, ward = 'minato'): Capture {
 
 test('the daily detail budget survives resumed work and counts unsuccessful attempts', (t) => {
   const store = fixture(t)
-  const rows = Array.from({ length: 362 }, (_, i) => resale(19000000 + i, day))
+  assert.equal(dailyDetailLimit, 540)
+  const rows = Array.from({ length: dailyDetailLimit + 2 }, (_, i) => resale(19000000 + i, day))
   store.capture(batch, rows)
   const targets = store.detailWork(day)
-  assert.equal(targets.length, 360)
+  assert.equal(targets.length, dailyDetailLimit)
   store.missSaleDetail(targets[0].id, day, 'failed')
-  assert.equal(store.detailWork(day).length, 359)
+  assert.equal(store.detailWork(day).length, dailyDetailLimit - 1)
   for (const row of targets.slice(1)) store.missSaleDetail(row.id, day, 'missing')
   assert.deepEqual(store.detailWork(day), [])
   store.capture(
@@ -271,7 +273,7 @@ test('detail progress uses both complete wards and separates first checks, missi
   store.capture(other, [resale(87654321, day, other.ward)])
   assert.deepEqual(store.status().detail, {
     day,
-    limit: 360,
+    limit: dailyDetailLimit,
     tried: 0,
     total: 2,
     unseen: 2,
@@ -287,7 +289,7 @@ test('detail progress uses both complete wards and separates first checks, missi
   store.missSaleDetail('suumo-nc-87654321', day, 'missing')
   assert.deepEqual(store.status().detail, {
     day,
-    limit: 360,
+    limit: dailyDetailLimit,
     tried: 2,
     total: 2,
     unseen: 0,
@@ -308,7 +310,7 @@ test('detail progress uses both complete wards and separates first checks, missi
   store.capture({ ...other, day: next, page: 2, total: 2 }, [resale(87654323, next, other.ward)])
   assert.deepEqual(store.status().detail, {
     day: next,
-    limit: 360,
+    limit: dailyDetailLimit,
     tried: 0,
     total: 4,
     unseen: 2,
@@ -329,14 +331,14 @@ test('detail progress uses both complete wards and separates first checks, missi
 
 test('the first-pass estimate accounts for intake and stops forecasting when intake consumes the budget', (t) => {
   const store = fixture(t)
-  const rows = Array.from({ length: 360 }, (_, i) => resale(21000000 + i, next))
+  const rows = Array.from({ length: dailyDetailLimit }, (_, i) => resale(21000000 + i, next))
   const other = { ...batch, ward: 'shinagawa' }
   store.capture(batch, [card])
   store.capture(other, [resale(87654321, day, other.ward)])
   store.capture({ ...batch, day: next, total: 2 }, rows.slice(0, 200))
   store.capture({ ...batch, day: next, page: 2, total: 2 }, rows.slice(200))
   store.capture({ ...other, day: next }, [resale(87654321, next, other.ward)])
-  assert.equal(store.status().detail?.avgNew, 360)
+  assert.equal(store.status().detail?.avgNew, dailyDetailLimit)
   assert.equal(store.status().detail?.estimateDays, null)
   const date = '2025-01-13'
   store.capture(
@@ -345,7 +347,7 @@ test('the first-pass estimate accounts for intake and stops forecasting when int
   )
   store.capture({ ...other, day: date }, [resale(87654321, date, other.ward)])
   const stats = store.status().detail!
-  assert.equal(stats.avgNew, 180)
-  assert.equal(stats.unseen, 361)
+  assert.equal(stats.avgNew, dailyDetailLimit / 2)
+  assert.equal(stats.unseen, dailyDetailLimit + 1)
   assert.equal(stats.estimateDays, 3)
 })
