@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type RequestListener, type ServerResponse } from 'node:http'
 import { createReadStream, realpathSync, statSync } from 'node:fs'
+import { mapReferences } from './map-references.ts'
 import { extname, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createGzip } from 'node:zlib'
@@ -54,7 +55,19 @@ function send(res: ServerResponse, data: unknown, status = 200) {
   res.end(JSON.stringify(data))
 }
 
-async function api(req: IncomingMessage, res: ServerResponse, store: Store, target: URL) {
+function sendBulkJson(req: IncomingMessage, res: ServerResponse, json: string) {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.setHeader('Vary', 'Accept-Encoding')
+  if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    res.setHeader('Content-Encoding', 'gzip')
+    const stream = createGzip({ level: 3 })
+    stream.end(json)
+    return pipeline(stream, res)
+  }
+  return res.end(json)
+}
+
+async function api(req: IncomingMessage, res: ServerResponse, store: Store, target: URL, referenceDir: string) {
   const method = req.method
   const path = target.pathname
   if (method === 'GET' && path === '/api/new-condos') return send(res, store.projects())
@@ -64,18 +77,12 @@ async function api(req: IncomingMessage, res: ServerResponse, store: Store, targ
   if (method === 'GET' && path === '/api/collection/settings') return send(res, store.settings())
   if (method === 'PUT' && path === '/api/collection/settings')
     return send(res, store.saveSettings(await json(req)))
+  if (method === 'GET' && path === '/api/map-history') return sendBulkJson(req, res, store.mapHistoryJson())
+  if (method === 'GET' && path === '/api/map-references')
+    return sendBulkJson(req, res, JSON.stringify(await mapReferences(referenceDir)))
   if (method === 'GET' && path === '/api/summary') {
     store.sync()
-    const json = JSON.stringify(store.list(undefined, true))
-    res.setHeader('Content-Type', 'application/json; charset=utf-8')
-    res.setHeader('Vary', 'Accept-Encoding')
-    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
-      res.setHeader('Content-Encoding', 'gzip')
-      const stream = createGzip({ level: 3 })
-      stream.end(json)
-      return pipeline(stream, res)
-    }
-    return res.end(json)
+    return sendBulkJson(req, res, JSON.stringify(store.list(undefined, true)))
   }
   if (method === 'GET' && path === '/api/listings') return send(res, store.list())
   if (method === 'POST' && path === '/api/listings') return send(res, store.add(await json(req)), 201)
@@ -130,6 +137,7 @@ function service({
   dataDir = process.env.REINFO_DATA_DIR || defaultDataDir,
   catalogDir = join(project, 'data'),
   dist = join(project, 'dist'),
+  referenceDir = join(project, '.local'),
 } = {}) {
   const store = new Store(dataDir, catalogDir)
   const handler =
@@ -144,7 +152,7 @@ function service({
         const read = req.method === 'GET' || req.method === 'HEAD'
         if (!allowed(endpoint, req)) throw new ApiError(403, 'forbidden')
         const target = new URL(req.url || '/', 'http://' + host)
-        if (target.pathname.startsWith('/api/')) await api(req, res, store, target)
+        if (target.pathname.startsWith('/api/')) await api(req, res, store, target, referenceDir)
         else if (read) await serveFile(res, dist, target.pathname, req.method === 'HEAD')
         else throw new ApiError(404, 'not_found')
       } catch (error) {

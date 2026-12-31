@@ -38,6 +38,12 @@ const sale = `
     <tr><td>2026年6月</td><td>価格未定</td></tr>
   </table>`
 
+test('a valid unit followed by over-limit markup yields no partial history or attachments', () => {
+  const html = page(sale + '<div>'.repeat(257))
+  assert.throws(() => parseHomes(html), /invalid_archive/)
+  assert.throws(() => findImages(html), /invalid_archive/)
+})
+
 test('extracts just the unit, preserving month precision and integer yen', () => {
   const html = page(
     details +

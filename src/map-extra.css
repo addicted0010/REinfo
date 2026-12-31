@@ -18,7 +18,7 @@
   overflow: hidden;
   max-height: 53%;
   width: min(440px, calc(100% - 28px));
-  bottom: 38px;
+  bottom: 49px;
   padding: 12px 16px 0;
 }
 .location-pop .location-title,
@@ -45,6 +45,59 @@
   font-size: 12px;
   margin-bottom: 8px;
   overflow-wrap: anywhere;
+}
+.map-pop a.location-source {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.property-coordinates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  align-items: center;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.property-coordinates span {
+  user-select: all;
+}
+.map-pop .property-coordinates a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.map-search-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--quiet);
+}
+.map-search-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-weight: 550;
+  white-space: nowrap;
+  background: var(--mint);
+}
+.map-search-links a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+@container map (max-width: 370px) {
+  .map-search-links span {
+    display: none;
+  }
+  .map-search-links a {
+    padding-inline: 6px;
+  }
 }
 .location-pickers {
   margin-bottom: 8px;
@@ -103,7 +156,7 @@
 @media (max-width: 740px) {
   .map-pop.location-pop {
     padding: 7px 12px 0;
-    bottom: 38px;
+    bottom: 49px;
   }
   .location-pickers select {
     font-size: 16px;
@@ -115,5 +168,141 @@
 @media (max-height: 540px) {
   .map-pop.location-pop {
     max-height: calc(100% - 58px);
+  }
+}
+
+.map-page {
+  --map-edge: 17px;
+  container: map / size;
+}
+.map-page .map-modes {
+  position: absolute;
+  z-index: 4;
+  top: var(--map-edge);
+  left: var(--map-edge);
+  padding: 4px;
+  background: white;
+  border-radius: 12px;
+  box-shadow: 0 3px 18px #09252022;
+}
+.map-modes button {
+  height: 32px;
+  gap: 6px;
+  padding-inline: 13px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.map-page .map-modes [aria-pressed='true'] {
+  color: white;
+  background: var(--primary);
+}
+.map-page .map-key {
+  top: calc(var(--map-edge) + 50px);
+}
+.map-page .offline {
+  top: auto;
+  bottom: 54px;
+}
+.map-mode .card-price:has(.map-card-rate) {
+  flex-wrap: wrap;
+  padding-right: 20px;
+}
+.card-price small.map-card-rate {
+  margin-left: auto;
+  color: var(--primary);
+  font-weight: 550;
+  white-space: nowrap;
+}
+@media (max-width: 740px) {
+  .map-page {
+    --map-edge: 10px;
+  }
+}
+
+.compact-map-head .search,
+.compact-map-head .pf-bar,
+.compact-map-head .listing-filters {
+  display: none;
+}
+.compact-map-head .switch {
+  margin-top: 8px;
+}
+.map-filter-toggle {
+  color: var(--primary);
+  font-size: 12px;
+  padding: 6px 8px;
+  gap: 4px;
+}
+.map-modes .building-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  padding-inline: 10px;
+  border-left: 1px solid var(--edge);
+  margin-left: 2px;
+  min-height: 26px;
+}
+.building-filter input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+@container map (max-width: 390px) {
+  .map-page .map-modes button,
+  .map-modes .building-filter {
+    padding-inline: 7px;
+    gap: 4px;
+    font-size: 12px;
+  }
+}
+.location-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.location-row + .location-row {
+  border-top: 1px solid var(--edge);
+}
+.location-row .edit-pin {
+  color: var(--primary);
+  flex-shrink: 0;
+  width: 34px;
+  height: 38px;
+}
+.pin-target {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  color: #b63d18;
+  filter: drop-shadow(0 0 2px white);
+  pointer-events: none;
+}
+.map-pop.pin-editor {
+  width: min(410px, calc(100% - 28px));
+  bottom: 54px;
+  padding: 12px 16px;
+  max-height: 42%;
+  overflow: auto;
+}
+.pin-editor .location-title h2 {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.pin-editor p {
+  margin: 5px 0;
+}
+.pin-editor .row {
+  justify-content: space-between;
+  margin-top: 10px;
+}
+@container map (max-width: 315px) {
+  .map-modes button svg {
+    display: none;
   }
 }

@@ -74,6 +74,18 @@ for (const [label, make, outcome, status] of [
   })
 }
 
+test('an over-limit page is invalid content, never retried or passed to the collector', async (t) => {
+  const { reader, calls, rows } = fixture(t, () => page('<title>SUUMO</title>' + '<div>'.repeat(257)))
+  const consume = t.mock.fn()
+  await assert.rejects(reader.text(list, consume), /invalid-content/)
+  assert.equal(consume.mock.callCount(), 0)
+  assert.equal(calls.mock.callCount(), 2)
+  assert.deepEqual(
+    rows().map((row) => [row.resource, row.outcome]),
+    [['robots', 'ok'], ['list', 'invalid-content']],
+  )
+})
+
 test('interrupted transfers and malformed pages stay distinct from rejected data and HTTP errors', async (t) => {
   const responses = [
     () => {

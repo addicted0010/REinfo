@@ -2,6 +2,7 @@ import { activeSources, type CollectionSettings } from '../src/collection-settin
 import { readSettings, saveSettings, settingsSchema } from './collection-settings.ts'
 import type { LeaseCosts } from '../src/types.ts'
 import { formatPageId } from '../src/listing-id.ts'
+import { registerPlans } from './match-mirror.ts'
 import { planPixels, photoPixels } from './match-media.ts'
 import { storeTerms } from './match-terms.ts'
 import { newBuildSchema, saveNewBuilds, newBuildList } from './new-builds.ts'
@@ -13,7 +14,14 @@ import type { Capture } from './suumo.ts'
 import { rentDetail } from './rent-detail.ts'
 import { rentWork, saveRent, type RentTarget } from './rent-queue.ts'
 import { priorityListings } from './match-page.ts'
-import { detailProgress, detailUsage, detailWork, saveDetail, type SaleTarget } from './detail-queue.ts'
+import {
+  detailProgress,
+  detailUsage,
+  detailWork,
+  preserveSaleReviews,
+  saveDetail,
+  type SaleTarget,
+} from './detail-queue.ts'
 import { saleDetail } from './sale-detail.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -150,6 +158,18 @@ export class Store {
       settingsSchema(this.db)
       matchSchema(this.db)
       newBuildSchema(this.db)
+      // Capture outstanding one-page checks before a new representative
+      // changes the visible groups. Rebuild and mark the upgrade atomically.
+      if (!this.db.prepare("SELECT 1 FROM match_rules WHERE name='suumoAddressV2'").get()) {
+        this.write(() => {
+          if (!this.db.prepare("INSERT OR IGNORE INTO match_rules VALUES('suumoAddressV2')").run().changes)
+            return
+          preserveSaleReviews(this.db)
+          this.db.exec(
+            "INSERT OR IGNORE INTO match_dirty SELECT id FROM listings WHERE json_extract(details,'$.source')='SUUMO'",
+          )
+        })
+      }
       this.sync()
       for (const file of ['homes.json', 'towers.json']) {
         const path = join(catalogDir, file)
@@ -179,7 +199,7 @@ export class Store {
       WHERE p.digest IS NULL AND f.digest IS NULL LIMIT ?`,
       )
       .all(limit)
-    if (!missing.length) return 0
+    if (!missing.length) return registerPlans(this.db, limit, (save) => this.write(save))
     const results: { digest: SQLOutputValue; kind: SQLOutputValue; pixels: Buffer | null }[] = []
     for (const { digest, kind } of missing) {
       const r = this.db.prepare('SELECT content FROM image_blobs WHERE digest=?').get(digest)
@@ -203,7 +223,7 @@ export class Store {
       for (const { digest, kind, pixels } of results)
         if ((kind === 'plan' ? savePlan : savePhoto).run(pixels, digest).changes) updated.run(digest)
     })
-    return missing.length
+    return missing.length + (await registerPlans(this.db, limit, (save) => this.write(save)))
   }
   backfillSuumo(day: string, rows: Capture[]) {
     return this.write(() => {
@@ -360,8 +380,25 @@ export class Store {
       )
   }
   paused(host: string) {
-    return this.db.prepare('SELECT reason FROM site_pause WHERE host=? AND until_ms>?').get(host, Date.now())
-      ?.reason
+    return this.activePause(host)?.reason
+  }
+  activePause(host: string) {
+    const row = this.db
+      .prepare('SELECT reason,until_ms FROM site_pause WHERE host=? AND until_ms>?')
+      .get(host, Date.now())
+    return row && { reason: String(row.reason), until: Number(row.until_ms) }
+  }
+  imageMaintenanceCount(day: string) {
+    // Both the initial robots check and the image requests use this host.
+    // Keep the daily recovery limit across collector restarts.
+    return Number(
+      this.db
+        .prepare(
+          `SELECT count(*) n FROM suumo_requests WHERE day=? AND resource IN ('image','image-robots')
+        AND outcome='maintenance'`,
+        )
+        .get(day)!.n,
+    )
   }
   pause(host: string, reason: string, until: number) {
     this.db.prepare('INSERT OR REPLACE INTO site_pause VALUES (?,?,?)').run(host, reason, until)
@@ -612,6 +649,23 @@ export class Store {
       if (this.db.isTransaction) this.db.exec('ROLLBACK')
       throw error
     }
+  }
+
+  // Build the timeline directly from observations, without materializing every
+  // quote as a JS object or loading listing details and media a second time.
+  mapHistoryJson() {
+    this.check()
+    const row = this.db
+      .prepare(`
+        SELECT json_group_object(listing_id, json(history)) AS entries FROM (
+          SELECT listing_id, json_group_array(
+            CASE WHEN end_date IS NULL THEN json_object('date',date,'yen',yen)
+              ELSE json_object('date',date,'end',end_date,'yen',yen)
+            END ORDER BY date
+          ) AS history FROM observations GROUP BY listing_id
+        )`)
+      .get()
+    return String(row!.entries)
   }
 
   list(id?: string, summary = false, includePending = true) {

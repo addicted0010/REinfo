@@ -2,46 +2,7 @@ import type { Details } from './model.ts'
 import { roomNumber } from './room-number.ts'
 import wardGeo from '../data/wardGeo.json' with { type: 'json' }
 import places from '../data/geo.json' with { type: 'json' }
-
-const compact = (text: string) =>
-  text
-    .normalize('NFKC')
-    .replace(/[\s\u200b]/g, '')
-    .replace(/[‐‑‒–—−]/g, '-')
-    .toLowerCase()
-const unknown =
-  /^(?:不明|未定|未公開|非公開|なし|未入力|未掲載|未登録|指定なし|名称未定|物件名|建物名|号室|unknown|null|n\/?a|[-?*○●×□]+)$/
-
-// Only translate aliases for specific complexes. A block suffix is part of the name.
-function buildingName(raw: string) {
-  const s = compact(raw).replace(/・/g, '')
-  if (
-    !s ||
-    unknown.test(s) ||
-    !/\p{L}/u.test(s) ||
-    /駅$|駅.*(?:歩|築|階|賃貸|マンション|アパート|物件)|\d+階建|築\d+年|徒歩\d+分|物件名非公開|建物名非公開|名称未定/.test(
-      s,
-    ) ||
-    /^(?:(?:東京都)?[^区]+区)?(?:新築|中古|分譲|賃貸|高級|売買|新着|タワー)*(?:物件|マンション|アパート|戸建て?|一戸建て?|住宅|貸家|ビル|レジデンス|タワー)$/.test(
-      s,
-    ) ||
-    /^(?:東京都)?(?:品川区|港区)(?:[^\d]+\d+(?:丁目)?(?:の)?(?:賃貸|中古|新築)?(?:マンション|アパート|戸建て?|物件)?)?$/.test(
-      s,
-    )
-  )
-    return ''
-  return s
-    .replace(/^大崎ウェストシティタワーズ/, '大崎ウエストシティタワーズ')
-    .replace(
-      /^大崎ウエストシティタワーズ(?:w|west|ウエスト|ウェスト|西)(?:棟)?$/,
-      '大崎ウエストシティタワーズw棟',
-    )
-    .replace(/^大崎ウエストシティタワーズ(?:e|east|イースト|東)(?:棟)?$/, '大崎ウエストシティタワーズe棟')
-    .replace(/^ブリリアタワーズ目黒/, 'brilliatowers目黒')
-    .replace(/^brilliatower浜離宮(?:ブリリアタワー浜離宮)?$/, 'ブリリアタワー浜離宮')
-    .replace(/^麻布台ヒルズレジデンス([ab])棟?$/, '麻布台ヒルズレジデンス$1棟')
-    .replace(/^(パークシティ大崎|パークコート浜離宮|プライムパークス品川シーサイド)thetower$/, '$1ザタワー')
-}
+import { buildingName, compact, unknown } from '../src/building-name.ts'
 
 function addressParts(raw: string) {
   const text = compact(raw)
@@ -56,7 +17,7 @@ function addressParts(raw: string) {
   const street = text.slice(ward.length)
   const town = street.match(/^[^\d-]+/)?.[0] ?? ''
   // Compare available address prefixes only. 5丁目 is compatible with 5-1-18, not 51丁目.
-  const numbers = (street.slice(town.length).match(/^\d+(?:-\d+){0,2}/)?.[0] ?? '')
+  const numbers = (street.slice(town.length).match(/^\d+(?:-\d+)*/)?.[0] ?? '')
     .split('-')
     .filter(Boolean)
     .map(Number)
@@ -118,19 +79,28 @@ function distance(a: Profile, b: Profile) {
 function different(a: string, b: string) {
   return Boolean(a && b && a !== b)
 }
+
+// A shorter address can support a match, but cannot overrule a known
+// difference. Compare whole components, so e.g. 1 and 10 stay distinct.
+export function sameBuilding(a: Profile, b: Profile) {
+  return (
+    !!a.building &&
+    a.building === b.building &&
+    !different(a.ward, b.ward) &&
+    !different(a.town, b.town) &&
+    a.numbers.every((n, i) => i >= b.numbers.length || n === b.numbers[i])
+  )
+}
+
 // This guard also applies to pairs connected indirectly through a third ad.
 export function conflicts(a: Profile, b: Profile): boolean {
   if (
-    !a.building ||
-    a.building !== b.building ||
-    different(a.ward, b.ward) ||
-    different(a.town, b.town) ||
+    !sameBuilding(a, b) ||
     different(a.room, b.room) ||
     different(a.layout, b.layout) ||
     different(a.direction, b.direction)
   )
     return true
-  if (a.numbers.some((n, i) => i < b.numbers.length && n !== b.numbers[i])) return true
   if (a.floor != null && b.floor != null && a.floor !== b.floor) return true
   // Sources occasionally count one extra storey or differ over the completion year.
   if (a.floors != null && b.floors != null && Math.abs(a.floors - b.floors) > 1) return true

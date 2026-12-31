@@ -41,6 +41,12 @@ re-info-*.json
 /data/*
 !/data/geo.json
 !/data/wardGeo.json
+!/data/streetGeo.json
+!/data/buildingGeo.json
+!/data/reviewedAddresses.json
+!/data/reviewedWings.json
+!/data/plateauGeo.json
+!/data/placeReferences.json
 !/data/rent-samples.json
 /design/reins-sample.json
 /src/TrackerReferences.tsx

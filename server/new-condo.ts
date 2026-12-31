@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { load } from 'cheerio/slim'
+import { load } from '../src/html.ts'
 
 const wards = { shinagawa: '品川区', minato: '港区' }
 type Ward = keyof typeof wards

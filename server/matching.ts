@@ -1,10 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { matchesProperty, type PropertyFilters } from '../src/property-filters.ts'
 import {
-  completeExactGroups,
+  exactGroupDecisions,
   floorPeers,
   inconsistent,
-  repeatedLease,
   saleSignature,
   sameSuumoSpecs,
   siteEvidence,
@@ -13,6 +12,7 @@ import { suumoGroups } from './match-page.ts'
 export { matchPage } from './match-page.ts'
 import { ApiError, record, type Details } from './model.ts'
 import { profile, buildingKey, compare, type Profile } from './match-score.ts'
+import { mirrorSchema, reflectionReader } from './match-mirror.ts'
 import { mediaEvidence, specificPlan, type Gallery } from './match-media.ts'
 import { classifyPair, priceReader } from './match-terms.ts'
 
@@ -43,6 +43,7 @@ const assignPages = (scope: string) => `
 // Original listings, watches, observations and media never move. The unit index
 // and the review queue are derived; explicit decisions survive every rebuild.
 export function matchSchema(db: DatabaseSync) {
+  mirrorSchema(db)
   // The same listing must satisfy every condition. Never combine one side's
   // walking time with the other side's age or area.
   db.function('matches_property_pair', { directOnly: true }, (a, b, criteria) => {
@@ -103,13 +104,7 @@ export function matchSchema(db: DatabaseSync) {
  CREATE TABLE IF NOT EXISTS match_peer_days(
    building TEXT, a TEXT,b TEXT,day TEXT NOT NULL,PRIMARY KEY(building,a,b)
  ) STRICT;
- -- Enqueue existing SUUMO buildings once on upgrade. A stopped rebuild
- -- leaves match_dirty intact for the next Store startup.
  CREATE TABLE IF NOT EXISTS match_rules(name TEXT PRIMARY KEY) STRICT;
- INSERT OR IGNORE INTO match_dirty SELECT id FROM listings
- WHERE NOT EXISTS (SELECT 1 FROM match_rules WHERE name='exactListing')
- AND json_extract(details,'$.source')='SUUMO';
- INSERT OR IGNORE INTO match_rules VALUES('exactListing');
  CREATE INDEX IF NOT EXISTS image_uses ON image_links(digest);
  CREATE TRIGGER IF NOT EXISTS new_costs AFTER INSERT ON lease_costs BEGIN
  INSERT OR IGNORE INTO match_dirty VALUES(NEW.id); END;
@@ -185,6 +180,7 @@ function reconcile(
   votes: Decision[],
   previous: Map<string, Prior>,
   read: ReturnType<typeof priceReader>,
+  reflection: ReturnType<typeof reflectionReader>,
 ) {
   const groups = new Map(homes.map((h) => [h.id, [h]]))
   const byId = new Map(homes.map((h) => [h.id, h]))
@@ -203,7 +199,7 @@ function reconcile(
         return (
           vote?.state !== 'excluded' &&
           !(automatic && (vote?.state === 'pending' || visualVeto.has(key(x.id, y.id)))) &&
-          !inconsistent(x, y)
+          (sameSuumoSpecs(x, y) || !inconsistent(x, y))
         )
       }),
     )
@@ -245,108 +241,105 @@ function reconcile(
   // Resolve local evidence first. Defer comparisons across portals until
   // duplicate ads on each portal count as one possible home.
   const cross: (() => void)[] = []
+  const mirrors = new Set<string>()
+  const checking = new Set<string>()
   const exactEdges: [string, string][] = []
-  const localChecks: ((safe: Set<string>) => void)[] = []
+  const localChecks: ((decisions: ReturnType<typeof exactGroupDecisions>) => void)[] = []
   const auto: Pair[] = []
   function propose(a: Home, b: Home) {
     const k = key(a.id, b.id)
     const vote = review.get(k)
     if (vote && vote.state !== 'pending') return
-    if (inconsistent(a, b)) return
     const same = a.details.source === b.details.source
-    const cohort = same && peers.get(a.id)?.has(b.id) ? peers.get(a.id) : undefined
-    const { plan, photos, planConflict, similarity } = mediaEvidence(a, b, homes, cohort)
-    if (planConflict) visualVeto.add(k)
+    const suumo = same && a.details.source === 'SUUMO' && a.details.kind === b.details.kind
     const prior = previous.get(k)
+    const specs = suumo && sameSuumoSpecs(a, b)
+    const price = specs ? read(a.id, b.id, prior?.day) : undefined
+    const exact = price && price.rent === price.otherRent
+    // Decide the four-field rule before the legacy scoring path. Layout,
+    // direction, balcony size, fees and ordinary visual differences are
+    // not counter-evidence, even when an explicit decision is being undone.
+    if (exact || (specs && vote)) {
+      const reasons = ['building', 'floor', 'area', 'sameFootprint', 'sameSource']
+      if (a.p.town && b.p.town && a.p.numbers.length && b.p.numbers.length) reasons.push('address')
+      if (a.p.room && b.p.room) reasons.push('room')
+      if (exact) reasons.push(a.details.kind === 'rent' ? 'rentPrice' : 'salePrice')
+      if (vote) reasons.push('manualReview')
+      const block = reflection(a.plans, b.plans)
+      if (block) {
+        visualVeto.add(k)
+        reasons.push(block)
+        const affected = block === 'mirrorPlan' ? mirrors : checking
+        affected.add(a.id)
+        affected.add(b.id)
+      }
+      const eligible = !!exact && !vote && !block
+      if (eligible) exactEdges.push([a.id, b.id])
+      localChecks.push((decisions) => {
+        const decision = eligible ? decisions.get(a.id) : undefined
+        if (decision) reasons.push(decision)
+        recordPair(decision === 'exactListing', reasons, price?.day)
+      })
+      return
+    }
+
+    if (inconsistent(a, b)) return
+    const cohort = same && peers.get(a.id)?.has(b.id) ? peers.get(a.id) : undefined
+    const { plan, photos, planConflict } = mediaEvidence(a, b, homes, cohort)
     const signature = same && saleSignature(a, b)
-    const specs = same && sameSuumoSpecs(a, b)
-    const saleQuote =
-      signature || (specs && a.details.kind === 'sale') ? read(a.id, b.id, prior?.day) : undefined
+    const saleQuote = price ?? (signature ? read(a.id, b.id, prior?.day) : undefined)
     const sale = signature && !!saleQuote && saleQuote.rent === saleQuote.otherRent
     const score = compare(a.p, b.p, plan, sale)
     if (!score && !vote) return
+    const block = suumo && score?.state === 'auto' ? reflection(a.plans, b.plans) : undefined
+    if (block || (!suumo && planConflict)) visualVeto.add(k)
     const evaluate = () => {
       const reasons = score?.reasons ?? (JSON.parse(vote!.reasons) as string[])
       const quote =
         saleQuote ??
         (a.details.kind === 'rent' && b.details.kind === 'rent' ? read(a.id, b.id, prior?.day) : undefined)
       const unique = uncontested(a, b, homes, groups, cohort)
-      const strong = classifyPair(a, b, reasons, quote, unique, photos, planConflict)
+      const strong = classifyPair(a, b, reasons, quote, unique, photos, !suumo && planConflict)
       if (plan && cohort && specificPlan(a, b, homes, cohort)) reasons.push('specificPlan')
-      if (
-        unique &&
-        !plan &&
-        cohort &&
-        cohort.size >= 3 &&
-        (similarity ?? 0) >= 0.85 &&
-        a.details.source === 'SUUMO' &&
-        a.details.kind === 'rent' &&
-        quote &&
-        repeatedLease(quote, read(a.id, b.id, quote.day, true)) &&
-        specificPlan(a, b, homes, cohort, 0.85)
-      )
-        reasons.push('repeatLease', 'planSupport')
-      const local = same ? siteEvidence(a, b, reasons, unique, sale, (cohort?.size ?? 0) > 2) : undefined
-      const exact = specs && quote && quote.rent === quote.otherRent && !reasons.includes('feeConflict')
-      const independent = !!(score?.state === 'auto' || strong || local?.automatic) && !vote && !planConflict
+      const suggest = same && siteEvidence(a, b, reasons, unique, sale, (cohort?.size ?? 0) > 2)
+      if (block) reasons.push(block)
+      // A verified matching room number remains independent evidence.
+      // SUUMO photos and similar plans can only suggest a manual review.
+      const proof = score?.state === 'auto' || (!suumo && strong)
       if (vote?.state === 'pending' && !reasons.includes('manualReview')) reasons.push('manualReview')
-      if (
-        !vote &&
-        !independent &&
-        !exact &&
-        (a.details.kind !== b.details.kind || (same && !plan && !local?.suggest))
-      )
-        return
-      // Evaluate this path only after we know every competing same-price
-      // combination. Previously sufficient independent evidence still counts.
-      if (same) {
-        const eligible = !!exact && !vote && !planConflict
-        if (eligible) exactEdges.push([a.id, b.id])
-        // Retain the original pair order for ties between different paths.
-        localChecks.push((safe) => {
-          const matched = eligible && safe.has(a.id)
-          if (matched) {
-            const i = reasons.indexOf('ambiguous')
-            if (i !== -1) reasons.splice(i, 1)
-            reasons.push('exactListing')
-          } else if (eligible && !independent) {
-            const i = reasons.indexOf('unique')
-            if (i !== -1) reasons.splice(i, 1)
-            reasons.push('ambiguous')
-          }
-          recordPair(independent || matched)
-        })
-      } else recordPair(independent)
-      function recordPair(automatic: boolean) {
-        const pair: Pair = {
-          a,
-          b,
-          state: automatic ? 'confirmed' : 'pending',
-          automatic,
-          reasons: JSON.stringify([...new Set(reasons)]),
-          evidenceDay: quote?.day,
-          at:
-            vote?.at ??
-            (prior?.automatic === automatic && prior.state === (automatic ? 'confirmed' : 'pending')
-              ? prior.at
-              : now),
-        }
-        if (automatic) {
-          if (same) {
-            localProof.add(k)
-            if (quote) proofs.push(pair)
-          }
-          auto.push(pair)
-        } else pending.push(pair)
-      }
+      if (!vote && !proof && (a.details.kind !== b.details.kind || (same && !plan && !suggest))) return
+      recordPair(proof && !vote && !visualVeto.has(k), reasons, quote?.day)
     }
     if (same) evaluate()
     else cross.push(evaluate)
+
+    function recordPair(automatic: boolean, reasons: string[], evidenceDay?: string) {
+      const pair: Pair = {
+        a,
+        b,
+        state: automatic ? 'confirmed' : 'pending',
+        automatic,
+        reasons: JSON.stringify([...new Set(reasons)]),
+        evidenceDay,
+        at:
+          vote?.at ??
+          (prior?.automatic === automatic && prior.state === (automatic ? 'confirmed' : 'pending')
+            ? prior.at
+            : now),
+      }
+      if (automatic) {
+        if (same) {
+          localProof.add(k)
+          if (evidenceDay) proofs.push(pair)
+        }
+        auto.push(pair)
+      } else pending.push(pair)
+    }
   }
   for (let i = 0; i < homes.length; i++)
     for (let j = i + 1; j < homes.length; j++) propose(homes[i], homes[j])
-  const safe = completeExactGroups(exactEdges)
-  for (const finish of localChecks) finish(safe)
+  const decisions = exactGroupDecisions(exactEdges, mirrors, checking)
+  for (const finish of localChecks) finish(decisions)
   const priority = (p: Pair) => (p.reasons.includes('"room"') ? 2 : p.reasons.includes('"photo2"') ? 1 : 0)
   function apply() {
     for (const pair of auto.sort((p, q) => priority(q) - priority(p))) {
@@ -367,6 +360,7 @@ function reconcile(
   const seen = new Set<string>()
   const rank = (p: Pair) =>
     Number(review.has(key(p.a.id, p.b.id))) * 1000 +
+    Number(p.reasons.includes('"mirrorPlan"')) * 500 +
     (p.a.details.source === p.b.details.source ? (p.a.details.source === 'SUUMO' ? 200 : 100) : 0) +
     JSON.parse(p.reasons).length
   for (const pair of pending.sort((p, q) => rank(q) - rank(p))) {
@@ -420,11 +414,14 @@ export function syncMatches(db: DatabaseSync) {
     ) shared FROM unit_index u JOIN image_links i ON i.listing_id=u.id
     JOIN photo_signatures s USING(digest) WHERE i.kind='photo' AND u.building=? AND s.pixels IS NOT NULL`)
   const read = priceReader(db)
+  const reflection = reflectionReader(db)
   const decisions = db.prepare(
     'SELECT v.* FROM unit_index u JOIN match_votes v ON v.a=u.id WHERE u.building=? ORDER BY v.at',
   )
   const old = db.prepare(
-    'SELECT a,b,at,day,automatic,state FROM match_pairs LEFT JOIN match_evidence USING(a,b) WHERE building=?',
+    `SELECT a,b,at,day,automatic,state,
+      (instr(reasons,'"mirrorPlan"') OR instr(reasons,'"mirrorPeer"') OR instr(reasons,'"checkingMirror"')) held
+      FROM match_pairs LEFT JOIN match_evidence USING(a,b) WHERE building=?`,
   )
   const remove = db.prepare('DELETE FROM match_pairs WHERE building=?')
   const save = db.prepare('INSERT INTO match_pairs VALUES(?,?,?,?,?,?,?,?)')
@@ -438,7 +435,7 @@ export function syncMatches(db: DatabaseSync) {
     for (const r of old.all(bucket))
       previous.set(key(String(r.a), String(r.b)), {
         at: String(r.at),
-        day: r.automatic && r.day ? String(r.day) : undefined,
+        day: (r.automatic || r.held) && r.day ? String(r.day) : undefined,
         state: String(r.state),
         automatic: !!r.automatic,
       })
@@ -476,6 +473,7 @@ export function syncMatches(db: DatabaseSync) {
       decisions.all(bucket) as unknown as Decision[],
       previous,
       read,
+      reflection,
     )
     for (const p of extra) savePeer.run(bucket, p.a.id, p.b.id, p.evidenceDay!)
     for (const [id, unit] of units) setUnit.run(unit, id, unit)

@@ -4,6 +4,7 @@ import { useI18n } from './i18n'
 import { api, fmt, now } from './utils'
 import CollectionSettings from './CollectionSettings'
 import { activeSources, type CollectionSettings as Settings } from './collection-settings'
+import { dailyStart, reachedDailyStart } from './collection-schedule'
 import './collection.css'
 
 type Segment = { source: string; ward: string; kind: 'sale' | 'rent' | 'condo' | 'house' }
@@ -61,7 +62,7 @@ type Report = {
     failed: number
     daily?: DailyMedia
   }
-  pauses: { host: string; reason: string }[]
+  pauses: { host: string; reason: string; until?: number }[]
 }
 
 const district = (ward: string) => (ward === 'minato' ? '港区' : ward === 'shinagawa' ? '品川区' : ward)
@@ -174,8 +175,8 @@ function DetailProgress({ detail, shortList }: { detail: DetailQueue; shortList:
         {day} {t('挂牌中待首次核对', '掲載分の初回確認待ち')} · 品川区 {fmt(shinagawa, 0)} · 港区{' '}
         {fmt(minato, 0)} ·{' '}
         {t(
-          '核对楼层、总层数、朝向，已关注房源优先。出租未用完的额度可用于二手公寓。',
-          '所在階・建物階数・向きを確認します（お気に入り優先）。賃貸の未使用分は中古マンションに使えます。',
+          '核对楼层、总层数和朝向。已关注房源优先，其次是只差一份楼层信息的疑似重复组。出租未用完的额度可用于二手公寓。',
+          '所在階・建物階数・向きを確認します。お気に入りに続き、残り1件で所在階が揃う重複候補を優先します。賃貸の未使用分は中古マンションに使えます。',
         )}
       </p>
       <p className="muted">{forecast()}</p>
@@ -331,7 +332,7 @@ export default function Collection({
     !paused &&
     data?.day &&
     (new Date(today).getTime() - new Date(data.day).getTime()) / 86400000 >
-      (clock.format(new Date()).slice(-5) < '06:15' ? 1 : 0)
+      (reachedDailyStart(new Date()) ? 0 : 1)
   return (
     <div className="capture-view">
       <div className="between capture-tools">
@@ -339,7 +340,10 @@ export default function Collection({
           <Clock3 size={16} />
           {paused
             ? t('自动采集已暂停 · 每分钟刷新', '自動収集を休止中・毎分更新')
-            : t('东京时间每天 06:15 开始 · 每分钟刷新', '毎日 06:15 開始（日本時間）・毎分更新')}
+            : t(
+                `东京时间每天 ${dailyStart} 开始 · 每分钟刷新`,
+                `毎日 ${dailyStart} 開始（日本時間）・毎分更新`,
+              )}
         </span>
         <button className="icon-text" disabled={busy} onClick={() => refresh((v) => v + 1)}>
           <RefreshCw size={15} />
@@ -383,7 +387,12 @@ export default function Collection({
               )}
               {data.pauses.map((p) => (
                 <p key={p.host}>
-                  {t('暂停访问', 'アクセス休止中')} · {p.host} · {p.reason}
+                  {p.reason === 'maintenance' && p.until
+                    ? t(
+                        `${p.host} 返回维护提示，暂停访问至 ${clock.format(p.until)} JST。`,
+                        `${p.host} からメンテナンスの応答があり、${clock.format(p.until)} JST までアクセスを休止します。`,
+                      )
+                    : [t('暂停访问', 'アクセス休止中'), p.host, p.reason].join(' · ')}
                 </p>
               ))}
               {data.errors.map((e) => (

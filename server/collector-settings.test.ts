@@ -87,6 +87,28 @@ test('status keeps the running quotas until release and then uses the saved sett
   store.release('daily')
 })
 
+test('scheduled collection rejects early, outdated, and duplicate triggers without fetching', async (t) => {
+  const { root, store, requests } = fixture(t, () => new Response(null, { status: 404 }))
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-01T07:59:59+09:00') })
+  store.saveSettings({
+    ...disabled,
+    suumo: true,
+    suumoSale: false,
+    suumoCondo: false,
+    suumoHouse: false,
+    imageLimit: 1,
+  })
+  const day = tokyoDay()
+  await run(root, root, false, day)
+  t.mock.timers.tick(1000)
+  await run(root, root, false, '2026-12-31')
+  seedListings(store)
+  await run(root, root, false, day)
+  assert.deepEqual(requests, [])
+  assert.equal(store.running(), false)
+  assert.equal(store.tried(day), 0)
+})
+
 test('all sources off skips the entire run, including robots and media', async (t) => {
   const { root, store, requests } = fixture(t, () => new Response(''))
   store.saveSettings(disabled)
@@ -181,4 +203,75 @@ test('a run keeps one settings snapshot and checks details only after both enabl
   assert.equal(requests.length, 7)
   assert.match(requests[6], /\/nc_\d+\/$/)
   assert.equal(store.status().errors.length, 0)
+})
+
+test('a sale missing just one floor precedes reserved rentals and ordinary sales within the shared cap', async (t) => {
+  const { root, store, requests } = fixture(t, () => new Response(null, { status: 404 }))
+  const day = tokyoDay()
+  for (const [ward, kind, start, buildings] of [
+    ['shinagawa', 'sale', 1, ['大崎コート', '大崎ガーデン']],
+    ['minato', 'sale', 3, ['芝レジデンス', '芝レジデンス']],
+    ['minato', 'rent', 5, ['芝ハイツ', '芝ハイツ']],
+    ['shinagawa', 'rent', 7, ['大崎テラス']],
+  ] as const) {
+    const minato = ward === 'minato'
+    const sale = kind === 'sale'
+    const url = sale ? suumoUrl(ward, kind) + 'nc_' : 'https://suumo.jp/chintai/jnc_'
+    store.capture(
+      { source: 'SUUMO', day, ward, kind, page: 1, total: 1 },
+      buildings.map((building, index) => ({
+        source: 'SUUMO',
+        id: (sale ? 'suumo-nc-' : 'suumo-jnc-') + (start + index),
+        url: url + (start + index) + '/',
+        kind,
+        building,
+        address: minato ? '東京都港区芝2' : '東京都品川区大崎1',
+        area: 62.47,
+        layout: '2LDK',
+        built: '2001-09',
+        balconyArea: sale ? 4.23 : undefined,
+        floor: sale ? null : 4,
+        floors: 16,
+        direction: null,
+        station: minato ? '三田' : '大崎',
+        walk: 6,
+        history: [{ date: day, yen: sale ? 92_000_000 : 180_000 }],
+      })),
+    )
+  }
+  // One of today's four requests already found the floor of the first sale ad.
+  const known = store.detailWork(day).find((a) => a.id === 'suumo-nc-3')
+  assert.ok(known)
+  store.startRequest(day, Date.now(), 'detail', 1)
+  store.saveSaleDetail(
+    known,
+    day,
+    `<link rel="canonical" href="${known.url}"><table>
+      <tr><th>物件名</th><td>芝レジデンス</td><th>住所</th><td>東京都港区芝2</td></tr>
+      <tr><th>専有面積</th><td>62.47m²</td><th>間取り</th><td>2LDK</td></tr>
+      <tr><th>所在階</th><td>8階</td></tr></table>`,
+  )
+  store.saveSettings({
+    ...disabled,
+    suumo: true,
+    suumoCondo: false,
+    suumoHouse: false,
+    detailLimit: 4,
+    rentDetailLimit: 1,
+    imageLimit: 0,
+  })
+  await run(root, root)
+  assert.deepEqual(store.status().detailUsage, {
+    day,
+    saleTried: 3,
+    rentTried: 1,
+    tried: 4,
+    limit: 4,
+    rentLimit: 1,
+  })
+  assert.equal(requests.length, 4)
+  assert.equal(requests[0], 'https://suumo.jp/robots.txt')
+  assert.equal(requests[1], suumoUrl('minato', 'sale') + 'nc_4/')
+  assert.match(requests[2], /\/chintai\/jnc_[56]\/$/)
+  assert.match(requests[3], /\/sc_shinagawa\/nc_[12]\/$/)
 })

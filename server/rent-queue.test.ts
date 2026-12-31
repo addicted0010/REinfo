@@ -10,9 +10,9 @@ import { tokyoDay } from './fetch-public.ts'
 import type { Capture } from './suumo.ts'
 import { DatabaseSync } from 'node:sqlite'
 
-// Partial addresses keep otherwise matching ads in review until a shared room is published.
+// Agents sometimes publish only the first part of the address.
 function address(n: number) {
-  if (n === 1 || n === 3) return '東京都港区芝2'
+  if (n === 3) return '東京都港区芝2'
   if (n === 5) return '東京都港区芝2-1-3'
   return '東京都港区芝2-1'
 }
@@ -61,14 +61,17 @@ function fixture(t: TestContext) {
     store.close()
     rmSync(root, { recursive: true, force: true })
   })
+  // Keep a genuine pending pair alongside the automatically merged triple.
+  store.decide({ a: ad(1).id, b: ad(2).id, state: 'confirmed', action: 'undo' })
   const matches = () => store.matches(new URLSearchParams('scope=suumo&priority=1'))
   return { root, store, db, day, group, matches, ad }
 }
 
 function page(url: string, room: string, area = 38.42, direction = '南') {
-  const location = address(Number(/jnc_(\d+)/.exec(url)![1]))
+  const n = Number(/jnc_(\d+)/.exec(url)![1])
+  const location = address(n)
   return `<html><title>芝テスト</title><link rel="canonical" href="${url}"><h1 class="section_h1-header-title">芝テスト</h1>
- <table class="property_view_table"><tr><th>所在地</th><td>${location}</td><th>階</th><td>5階</td></tr>
+ <table class="property_view_table"><tr><th>所在地</th><td>${location}</td><th>階</th><td>${n < 3 ? 4 : 5}階</td></tr>
  <tr><th>間取り</th><td>１ＬＤＫ</td><th>専有面積</th><td>${area}m2</td><th>向き</th><td>${direction}</td></tr></table>
  <table class="table_gaiyou"><tr><th>号室</th><td>${room}</td><th>築年月</th><td>2014年3月</td>
  <th>SUUMO物件コード</th><td>405678</td></tr></table>
@@ -76,21 +79,24 @@ function page(url: string, room: string, area = 38.42, direction = '南') {
 }
 test('targeted checks prioritize whole groups, fill media holes, rematch on each write and share the daily cap', async (t) => {
   const { root, store, day, group, matches } = fixture(t)
+  assert.deepEqual(matches().suumo, { units: 1, ads: 3, multi: 1 })
   assert.deepEqual(matches().evidence, {
-    groups: 2,
-    multi: 1,
-    rent: 2,
-    rentalAds: 5,
+    groups: 1,
+    multi: 0,
+    rent: 1,
+    rentalAds: 2,
     reviewedRent: 0,
-    missingPlan: 2,
-    missingPhoto: 2,
-    missingDirection: 2,
+    missingPlan: 1,
+    missingPhoto: 1,
+    missingDirection: 1,
     planConflict: 0,
+    mirrorPlan: 0,
     ambiguous: 0,
-    queued: 2,
-    pendingImages: 10,
+    queued: 1,
+    pendingImages: 4,
   })
   const settings = store.saveSettings({ ...store.settings(), detailLimit: 4, rentDetailLimit: 3 })
+  for (const id of group) store.watch(id, true)
   assert.deepEqual(
     store.rentWork(day).map((x) => x.id),
     group,
@@ -128,36 +134,50 @@ test('targeted checks prioritize whole groups, fill media holes, rematch on each
   assert.equal(urls.length, 4)
 })
 
-test('exact matches still receive details after pending groups and split on opposing orientations', (t) => {
+test('rental details cover priority reviews, ordinary candidates, then automatic groups', (t) => {
+  const { db, store, day, group, ad } = fixture(t)
+  const more = [7, 8].map((n) => ({ ...ad(n), area: 40 + n }))
+  store.capture({ day, ward: 'minato', kind: 'rent', source: 'SUUMO', page: 2, total: 2 }, more)
+  // Isolate scheduling from the visual matching algorithm.
+  db.prepare(
+    `INSERT INTO match_pairs VALUES(?,?,'芝テスト','pending',0,'["plan","priceConflict"]',?,'')`,
+  ).run(more[0].id!, more[1].id!, day)
+  assert.deepEqual(
+    store.rentWork(day).map((r) => r.id),
+    [ad(1).id, ad(2).id, ...more.map((r) => r.id), ...group],
+  )
+})
+
+test('an exact pair receives details after a pending pair and splits on different room numbers', (t) => {
   const { store, day, matches, ad } = fixture(t)
-  const pending = store.rentWork(day).map((item) => item.id)
+  const existing = store.rentWork(day).map((item) => item.id)
   const pair = [7, 8].map((n) => ({ ...ad(n), area: 39.42 }))
   store.capture({ day, ward: 'minato', kind: 'rent', source: 'SUUMO', page: 2, total: 2 }, pair)
-  assert.equal(matches().suumo.units, 1)
-  assert.equal(matches().evidence?.rentalAds, 5)
+  assert.equal(matches().suumo.units, 2)
+  assert.equal(matches().evidence?.rentalAds, 2)
   const work = store.rentWork(day)
   assert.deepEqual(
     work.map((item) => item.id),
-    [...pending, ...pair.map((item) => item.id)],
+    [...existing, ...pair.map((item) => item.id)],
   )
-  const [a, b] = work.slice(pending.length)
-  store.saveRentDetail(a, day, page(a.url, '', 39.42, '南'))
+  const [a, b] = work.slice(existing.length)
+  store.saveRentDetail(a, day, page(a.url, '501', 39.42))
   assert.equal(store.get(a.id).unitId, store.get(b.id).unitId)
-  store.saveRentDetail(b, day, page(b.url, '', 39.42, '北'))
+  store.saveRentDetail(b, day, page(b.url, '502', 39.42))
   assert.notEqual(store.get(a.id).unitId, store.get(b.id).unitId)
   assert.deepEqual(
     store.rentWork(day).map((item) => item.id),
-    pending,
+    existing,
   )
 })
 
 test('source settings, checked dates, identity conflicts and incomplete rental lists gate enrichment', async (t) => {
-  const { store, root, group, day, db, matches } = fixture(t)
-  const first = store.rentWork(day)[0]
+  const { store, root, group, day, db, matches, ad } = fixture(t)
+  const first = store.rentWork(day).find((item) => item.id === ad(1).id)!
   const original = store.get(first.id)
-  assert.throws(() => store.saveRentDetail(first, day, page(first.url, '501', 34.2)), /does not match/)
+  assert.throws(() => store.saveRentDetail(first, day, page(first.url, '401', 34.2)), /does not match/)
   assert.deepEqual(store.get(first.id), original)
-  store.saveRentDetail(first, day, page(first.url, '501'))
+  store.saveRentDetail(first, day, page(first.url, '401', 37.22))
   assert.equal(matches().evidence?.reviewedRent, 1)
   assert.equal(store.imageWork(day, 1)[0].kind, 'plan')
   store.missRentDetail(group[1], day, 'failed')
@@ -182,7 +202,7 @@ test('a timeout stops the batch and counts against the shared limit after resumi
   t.mock.method(globalThis, 'fetch', async (u: URL) => {
     if (u.pathname === '/robots.txt') return new Response('User-agent: *\nAllow: /')
     if (++pages === 1) throw Object.assign(Error(), { code: 'UND_ERR_CONNECT_TIMEOUT' })
-    return new Response(page(u.href, '501'), { headers: { 'content-type': 'text/html' } })
+    return new Response(page(u.href, '401', 37.22), { headers: { 'content-type': 'text/html' } })
   })
   const original = process.exitCode
   try {

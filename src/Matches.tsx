@@ -35,6 +35,7 @@ const states = ['pending', 'confirmed', 'excluded'] as const
 type State = (typeof states)[number]
 type Action = 'confirm' | 'exclude' | 'undo'
 type Method = 'all' | 'auto' | 'manual'
+type Priority = '1' | 'mirror' | 'all'
 const scopes = ['suumo', 'same', 'cross', 'all'] as const
 type Scope = (typeof scopes)[number]
 type Fee = 'managementYen' | 'depositYen' | 'keyMoneyYen'
@@ -58,7 +59,7 @@ type Evidence = {
   missingPlan: number
   missingPhoto: number
   queued: number
-  planConflict: number
+  mirrorPlan: number
   ambiguous: number
   rent: number
   missingDirection: number
@@ -76,22 +77,28 @@ type Result = {
   items: Pair[]
   stations: string[]
 }
-const reviewReasons = new Set(['ambiguous', 'feeConflict', 'planConflict', 'priceConflict', 'manualReview'])
-const exactFields = new Set([
-  'building',
-  'floor',
-  'area',
-  'sameFootprint',
-  'layout',
-  'rentPrice',
-  'salePrice',
+const reviewReasons = new Set([
+  'ambiguous',
+  'feeConflict',
+  'planConflict',
+  'mirrorPlan',
+  'mirrorPeer',
+  'checkingMirror',
+  'priceConflict',
+  'manualReview',
 ])
+const exactFields = new Set(['building', 'floor', 'area', 'sameFootprint', 'rentPrice', 'salePrice'])
 type Props = {
   initial?: { listing: Listing; state: State }
   changed: () => void
   visit: (id: string) => void
 }
 const keyOf = (p: Pair) => p.a.id + '/' + p.b.id
+function mirrorReason(pair: Pair) {
+  const links = pair.links ?? [pair]
+  if (links.some((p) => p.reasons.includes('mirrorPlan'))) return 'mirrorPlan'
+  if (links.some((p) => p.reasons.includes('mirrorPeer'))) return 'mirrorPeer'
+}
 type ReviewProps = Pick<Props, 'visit'> & {
   pair: Pair
   filters?: PropertyFilters
@@ -105,7 +112,7 @@ function EvidenceSummary({ data }: { data: Evidence }) {
     [t('3 份及以上', '3件以上'), data.multi],
     [t('缺户型图', '図面なし'), data.missingPlan],
     [t('缺照片', '写真なし'), data.missingPhoto],
-    [t('户型图差异', '図面に差'), data.planConflict],
+    [t('疑似镜像', '左右反転の疑い'), data.mirrorPlan],
   ] as const
   return (
     <section className="match-evidence" aria-label={t('优先核对组的资料情况', '優先確認グループの情報')}>
@@ -221,13 +228,19 @@ function Gallery({ listing }: { listing: Listing }) {
 function Review(props: ReviewProps) {
   const { pair, saving, decide, visit, filters } = props
   const { t, lang } = useI18n()
-  const [sides, setSides] = useState([pair.a, pair.b])
   const { members } = pair
+  const [sides, setSides] = useState(() => {
+    // The first row in a multi-ad group may not be the pair that needs review.
+    const mirror = pair.links?.find((p) => p.reasons.includes('mirrorPlan'))
+    const left = members?.find((m) => m.id === mirror?.a)
+    const right = members?.find((m) => m.id === mirror?.b)
+    return left && right ? [left, right] : [pair.a, pair.b]
+  })
   if (!members || members.length < 3 || pair.state !== 'pending') return <ComparePair {...props} />
   const [a, b] = sides
   const link = pair.links?.find((p) => (p.a === a.id && p.b === b.id) || (p.a === b.id && p.b === a.id))
   const flagged = pair.links?.some((p) => p.reasons.some((code) => reviewReasons.has(code)))
-  const planConflict = pair.links?.some((p) => p.reasons.includes('planConflict'))
+  const mirror = mirrorReason(pair)
   const count = members.length
   return (
     <div className="match-review">
@@ -309,10 +322,10 @@ function Review(props: ReviewProps) {
           <div className="match-concerns">
             <CircleAlert size={16} />
             <span>
-              {planConflict
+              {mirror
                 ? t(
-                    '组内有户型图差异。补齐资料后若仍有冲突，系统不会自动合并整组。',
-                    '間取り図に差があります。情報を補っても矛盾が残る場合、グループ全体の自動統合は行いません。',
+                    '组内有疑似镜像户型。请先核对下方的户型图，确认全部挂牌属于同一户再整组合并。',
+                    '左右反転した間取りの可能性があります。下の間取り図を確認し、全件が同じ住戸の場合のみ一括統合してください。',
                   )
                 : t(
                     '组内有资料差异或相同规格的其他候选，合并前请核对每份挂牌。',
@@ -372,10 +385,7 @@ function ComparePair({ pair, filters, visit, decide, saving }: ReviewProps) {
     repeatLease: t('连续两天租金与三项费用一致', '2日連続で賃料と3費目が一致'),
     planSupport: t('户型图轮廓相近', '間取り図の形状が近似'),
     sameSource: t('同平台', '同じ掲載元'),
-    exactListing: t(
-      '同栋同层，面积、户型和同日报价完全一致',
-      '同じ棟・階で面積・間取り・同日の掲載価格が一致',
-    ),
+    exactListing: t('同栋同层，面积和同日报价完全一致', '同じ棟・階で面積と同日の掲載価格が一致'),
     cohort: t('站内有多份同规格挂牌', 'サイト内に同条件の掲載が複数'),
     specificPlan: t('未见其他户复用此户型图', '別の住戸で同じ間取り図の使用なし'),
     sameRoute: t('车站和步行时间一致', '駅と徒歩分数が一致'),
@@ -389,6 +399,12 @@ function ComparePair({ pair, filters, visit, decide, saving }: ReviewProps) {
     ambiguous: t('还有相同规格的候选', '同じ条件の候補が他にもあります'),
     feeConflict: t('租赁费用有差异', '賃貸費用に差があります'),
     planConflict: t('户型图差异明显', '間取り図に大きな差があります'),
+    mirrorPlan: t(
+      '疑似镜像户型，可能是同层左右两户',
+      '間取りが左右反転しているようです。同じ階の別住戸かもしれません',
+    ),
+    checkingMirror: t('正在核对户型图是否为镜像', '間取り図の左右反転を確認中'),
+    mirrorPeer: t('关联挂牌中有疑似镜像户型', '関連する掲載に左右反転した間取りの疑いがあります'),
     sameFootprint: t('面积完全一致', '面積が完全に一致'),
     priceConflict: t('同日报价不同', '同日の掲載価格が異なります'),
     manualReview: t('已撤销，等待人工确认', '取り消し済み、手動で要確認'),
@@ -504,6 +520,16 @@ function ComparePair({ pair, filters, visit, decide, saving }: ReviewProps) {
           <CircleAlert size={16} />
           <span>
             {concerns.map((code) => rules[code]).join('。')}
+            {state === 'pending' &&
+              concerns.includes('mirrorPlan') &&
+              t(
+                '。请对照下方两张图的房号、指北针和厨房位置，再选择「同一户」或「不同户」。',
+                '。下の図で部屋番号・方位記号・キッチンの位置を見比べ、「同じ住戸」か「別の住戸」を選んでください。',
+              )}
+            {state === 'pending' &&
+              concerns.includes('mirrorPeer') &&
+              !concerns.includes('mirrorPlan') &&
+              t('。请先核对相关挂牌，再决定是否合并。', '。関連する掲載を確認してから統合をご判断ください。')}
             {state === 'pending' &&
               concerns.includes('planConflict') &&
               t(
@@ -643,7 +669,7 @@ export default function Matches({ changed, visit, initial }: Props) {
   }
   const [state, setState] = useState<State>(initial?.state || 'pending')
   const [scope, setScope] = useState<Scope>(initial ? 'all' : 'suumo')
-  const [priority, setPriority] = useState(!initial)
+  const [priority, setPriority] = useState<Priority>(initial ? 'all' : '1')
   const [method, setMethod] = useState<Method>('all')
   const [focus, setFocus] = useState(initial?.listing)
   const [q, search] = useState('')
@@ -656,10 +682,11 @@ export default function Matches({ changed, visit, initial }: Props) {
   const [failure, fail] = useState<{ key: string; error: unknown }>()
   const [feedback, notify] = useState<{ action?: Action; groupSize?: number; error?: Error }>()
   const [saving, save] = useState(false)
+  const suumoReview = scope === 'suumo' && state === 'pending'
   const query = new URLSearchParams({
     state,
     scope,
-    ...(scope === 'suumo' && priority ? { priority: '1' } : {}),
+    ...(suumoReview && priority !== 'all' ? { priority } : {}),
     ...(state === 'confirmed' && method !== 'all' ? { method } : {}),
     offset: String(offset),
     limit: String(pageSize),
@@ -747,11 +774,39 @@ export default function Matches({ changed, visit, initial }: Props) {
     all: t('全部', 'すべて'),
   }
   const stats = snapshot?.data.suumo
+  const mirrorLabels = {
+    mirrorPlan: t('疑似镜像', '左右反転の疑い'),
+    mirrorPeer: t('关联镜像', '関連に反転の疑い'),
+  }
+  const queues: [Priority, string, number | undefined][] = [
+    ['1', t('优先核对', '優先確認'), result?.priorityCount],
+    ['mirror', mirrorLabels.mirrorPlan, result?.evidence?.mirrorPlan],
+    ['all', t('全部候选', '全候補'), result?.counts.pending],
+  ]
+  function emptyMessage() {
+    if (suumoReview && priority === 'mirror')
+      return q.trim() || filtered || focus
+        ? t('没有符合当前条件的疑似镜像户型。', '現在の条件で左右反転の疑いがある間取りはありません。')
+        : t('暂无需要核对的疑似镜像户型。', '確認が必要な左右反転の候補はありません。')
+    if (suumoReview && priority === '1' && result?.counts.pending)
+      return t(
+        '暂无优先核对项。可切换到「全部候选」查看其他挂牌。',
+        '優先確認の対象がありません。「全候補」で他の掲載を確認できます。',
+      )
+    return q.trim() || filtered
+      ? t(
+          '未找到匹配结果，请调整搜索或筛选条件。',
+          '該当する組はありません。検索語や絞り込み条件を変更してください。',
+        )
+      : t('当前没有此类记录。', 'この状態の記録はありません。')
+  }
   const sourceText = (p: Pair) => {
+    const mirror = p.state === 'pending' && mirrorReason(p)
+    const prefix = mirror ? mirrorLabels[mirror] + ' · ' : ''
     if (p.state === 'confirmed' && p.sizeA > 2 && p.a.pageId === p.b.pageId)
       return p.a.pageId + ' · ' + t(`共 ${p.sizeA} 份挂牌`, `計${p.sizeA}件の掲載`)
-    if (p.a.source !== p.b.source) return p.a.source + ' · ' + p.b.source
-    return p.a.source + ' · ' + (p.members?.length ?? 2) + t(' 份挂牌', '件の掲載')
+    if (p.a.source !== p.b.source) return prefix + p.a.source + ' · ' + p.b.source
+    return prefix + p.a.source + ' · ' + (p.members?.length ?? 2) + t(' 份挂牌', '件の掲載')
   }
   const methods = { all: t('全部', 'すべて'), auto: t('自动', '自動'), manual: t('人工', '手動') }
   return (
@@ -776,12 +831,12 @@ export default function Matches({ changed, visit, initial }: Props) {
         <p>
           {scope === 'suumo'
             ? t(
-                '出租和出售分开比对。地址、楼栋、楼层、面积、户型和同日报价完全一致时，即使缺少朝向、照片或户型图也可自动合并。已知信息有明显冲突时不自动合并。可在「已合并」撤销。',
-                '賃貸と売買は別々に照合します。住所・建物・所在階・面積・間取り・同日の掲載価格が一致すれば、方角・写真・間取り図がなくても自動統合できます。明らかな矛盾があれば自動統合しません。「統合済み」から取り消せます。',
+                '出租和出售分开比对。楼名相同、已知地址不冲突就视为同栋。楼层、面积和同日报价完全一致时默认合并，不要求朝向、户型或照片一致。房号不同的分开保留，疑似镜像户型请手动确认。可在「已合并」撤销。',
+                '賃貸と売買は別々に照合します。建物名が一致し、判明している住所に矛盾がなければ同じ棟とみなします。階・面積・同日の掲載価格が一致すれば、方角・間取り・写真が違っても原則として自動統合します。部屋番号が異なる場合は統合せず、左右反転の疑いがある場合は手動での確認をお願いします。「統合済み」から取り消せます。',
               )
             : t(
-                '优先核对同平台挂牌，再做跨平台比对。综合楼层、面积、报价、户型图和照片判断，证据不足时留待确认。',
-                '同じサイト内の掲載を先に照合し、その後サイト間で比較します。所在階・面積・価格・間取り図・写真などで判断し、不確実な場合は確認をお願いします。',
+                '先在同一平台内去重，再做跨平台比对。证据不足时留待确认。',
+                '同じサイト内の掲載を先に照合し、その後サイト間で比較します。不確実な場合は確認をお願いします。',
               )}
         </p>
       </div>
@@ -842,7 +897,7 @@ export default function Matches({ changed, visit, initial }: Props) {
               maxLength={160}
               onChange={(e) => {
                 search(e.target.value)
-                if (e.target.value.trim()) setPriority(false)
+                if (e.target.value.trim()) setPriority('all')
                 reset()
               }}
             />
@@ -871,41 +926,37 @@ export default function Matches({ changed, visit, initial }: Props) {
           />
         </fieldset>
       </div>
-      {scope === 'suumo' && state === 'pending' && (
+      {suumoReview && (
         <div className="match-method" role="group" aria-label={t('核对顺序', '確認の優先度')}>
-          <button
-            disabled={saving}
-            aria-pressed={priority}
-            onClick={() => {
-              setPriority(true)
-              reset()
-            }}
-          >
-            {t('优先核对', '優先確認')} {result ? fmt(result.priorityCount) : '–'}
-          </button>
-          <button
-            disabled={saving}
-            aria-pressed={!priority}
-            onClick={() => {
-              setPriority(false)
-              reset()
-            }}
-          >
-            {t('全部候选', '全候補')} {result ? fmt(result.counts.pending) : '–'}
-          </button>
+          {queues.map(([mode, label, count]) => (
+            <button
+              key={mode}
+              disabled={saving}
+              aria-pressed={priority === mode}
+              onClick={() => {
+                setPriority(mode)
+                reset()
+              }}
+            >
+              {label} {count == null ? '–' : fmt(count)}
+            </button>
+          ))}
           <small>
-            {t(
-              '优先显示楼层已知、报价或照片吻合的候选，以及撤销过的记录。',
-              '所在階が判明し価格や写真が一致する候補と、取り消し済みの記録を優先します。',
-            )}
+            {priority === 'mirror'
+              ? t(
+                  '仅显示包含疑似镜像户型的组，请对照原图确认是否为同一户。',
+                  '左右反転の疑いがある組だけを表示します。間取り図を見比べて同じ住戸かご確認ください。',
+                )
+              : t(
+                  '优先核对疑似镜像户型、同层同价的候选和撤销过的记录。',
+                  '左右反転の疑いがある間取り、同じ階で価格が一致する候補、取り消し済みの記録を優先します。',
+                )}
           </small>
         </div>
       )}
-      {scope === 'suumo' &&
-        state === 'pending' &&
-        priority &&
-        result?.evidence &&
-        result.evidence.groups > 0 && <EvidenceSummary data={result.evidence} />}
+      {suumoReview && priority === '1' && result?.evidence && result.evidence.groups > 0 && (
+        <EvidenceSummary data={result.evidence} />
+      )}
       {state === 'confirmed' && (
         <div className="match-method" role="group" aria-label={t('合并方式', '統合方法')}>
           <span>{t('合并方式', '統合方法')}</span>
@@ -962,19 +1013,7 @@ export default function Matches({ changed, visit, initial }: Props) {
       ) : !result ? (
         <div className="no-hit">{t('读取中…', '読み込み中…')}</div>
       ) : !pair ? (
-        <div className="panel no-hit">
-          {scope === 'suumo' && state === 'pending' && priority && result.counts.pending > 0
-            ? t(
-                '暂无优先核对项。可切换到「全部候选」查看其他挂牌。',
-                '優先確認の対象がありません。「全候補」で他の掲載を確認できます。',
-              )
-            : q.trim() || filtered
-              ? t(
-                  '未找到匹配结果，请调整搜索或筛选条件。',
-                  '該当する組はありません。検索語や絞り込み条件を変更してください。',
-                )
-              : t('当前没有此类记录。', 'この状態の記録はありません。')}
-        </div>
+        <div className="panel no-hit">{emptyMessage()}</div>
       ) : (
         <div className="match-work">
           <section className="panel match-list">
@@ -1009,7 +1048,7 @@ export default function Matches({ changed, visit, initial }: Props) {
                   onClick={() => navigate(offset + i)}
                 >
                   <strong>{p.a.building}</strong>
-                  <span>
+                  <span className={p.state === 'pending' && mirrorReason(p) ? 'match-mirror' : undefined}>
                     {state === 'confirmed' && (
                       <b className="match-method-label">{p.automatic ? methods.auto : methods.manual}</b>
                     )}
@@ -1046,7 +1085,10 @@ export default function Matches({ changed, visit, initial }: Props) {
                 {result.items.map((p, i) => (
                   <option value={i} key={keyOf(p)}>
                     {offset + i + 1}/{result.total} ·{' '}
-                    {(p.members || (p.state === 'confirmed' && p.sizeA > 2)) && sourceText(p) + ' · '}
+                    {(p.members ||
+                      (p.state === 'pending' && mirrorReason(p)) ||
+                      (p.state === 'confirmed' && p.sizeA > 2)) &&
+                      sourceText(p) + ' · '}
                     {p.a.building} {p.a.room || ''}
                   </option>
                 ))}

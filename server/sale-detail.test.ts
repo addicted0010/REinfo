@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
+import { backfillSourcePoints } from './backfill-source-points.ts'
+import { archive } from './fetch-public.ts'
 import { dailyDetailLimit } from './detail-queue.ts'
 import { saleDetail } from './sale-detail.ts'
 import { Store } from './store.ts'
@@ -132,8 +135,7 @@ const card: Capture = {
 }
 const specs = field('所在階/構造・階建', '8階/RC16階地下2階建') + field('向き', '南西')
 
-function fixture(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), 'reinfo-sale-detail-'))
+function fixture(t: TestContext, root = mkdtempSync(join(tmpdir(), 'reinfo-sale-detail-'))) {
   const store = new Store(root, root)
   t.after(() => {
     store.close()
@@ -141,6 +143,78 @@ function fixture(t: TestContext) {
   })
   return store
 }
+
+const nearby = { lat: 35.6518, lng: 139.7512 }
+const marker = `{lat:'35.6518', lng:'139.7512', icon:'', click:''}`
+const vicinity = `
+  <main id="mainContents"><section class="section_h2"><h2>周辺環境・地図</h2>
+  <div id="googleMapCanvas"></div></section></main>
+  <script>var googleMapsSettings = {
+    initIdo: '35.6518', initKeido: '139.7512', markers: new Array(${marker})
+  };</script>`
+
+test('only the matching property vicinity map can supply a single nearby point', () => {
+  const parse = (map: string) => saleDetail(detail(specs, map), listing).sourcePoint
+  assert.deepEqual(parse(vicinity), nearby)
+  assert.deepEqual(parse(vicinity.replace("icon:''", "icon:'/jj/jjcommon/img/map/icon_map_011.png'")), nearby)
+  for (const ambiguous of [
+    vicinity.replace('周辺環境・地図', '店舗案内'),
+    vicinity.replace('mainContents', 'shop'),
+    vicinity.replace(marker, ''),
+    vicinity.replace(marker, marker + ',' + marker),
+    vicinity.replace('35.6518', '35.6519'),
+    vicinity.replaceAll('139.7512', '139.7012'),
+    vicinity.replace("icon:''", "icon:'shop.png'"),
+    vicinity + vicinity,
+  ])
+    assert.equal(parse(ambiguous), undefined)
+})
+
+test('only verified details add a source point, never an import or a replacement for manual coordinates', (t) => {
+  for (const custom of [{}, { lat: 35.6514, lng: 139.7516 }]) {
+    const store = fixture(t)
+    store.capture(batch, [{ ...card, ...custom }])
+    store.import([{ ...card, sourcePoint: { lat: 80, lng: 50 } }])
+    const before = store.get(listing.id)
+    assert.equal(before.sourcePoint, undefined)
+    store.saveSaleDetail(store.detailWork(day)[0], day, detail(specs, vicinity))
+    const after = store.get(listing.id)
+    assert.deepEqual(after.sourcePoint, before.lat == null ? nearby : undefined)
+    assert.deepEqual([after.lat, after.lng, after.address], [before.lat, before.lng, before.address])
+    assert.deepEqual(store.list(undefined, true)[0].sourcePoint, after.sourcePoint)
+  }
+})
+
+test('offline point replay defaults to read-only, verifies the cached page and changes only missing points', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'reinfo-point-replay-'))
+  const store = fixture(t, root)
+  store.capture(batch, [card])
+  store.saveSaleDetail(store.detailWork(day)[0], day, detail(specs))
+  const before = store.get(listing.id)
+  const jobs = store.imageWork(day, 60)
+  const scope = { ...batch, ward: 'all', kind: listing.id }
+  archive(root, scope, detail(specs, vicinity).replace('12345678', '98765432'))
+  assert.equal(backfillSourcePoints(root, true).updated, 0)
+  archive(root, scope, detail(specs, vicinity))
+  assert.deepEqual(backfillSourcePoints(root), {
+    dryRun: true,
+    candidates: 1,
+    missing: 0,
+    available: 1,
+    updated: 0,
+  })
+  assert.deepEqual(store.get(listing.id), before)
+  assert.equal(backfillSourcePoints(root, true).updated, 1)
+  assert.deepEqual(store.get(listing.id), { ...before, sourcePoint: nearby })
+  assert.deepEqual(store.imageWork(day, 60), jobs)
+  assert.equal(backfillSourcePoints(root, true).updated, 0)
+  const db = new DatabaseSync(join(root, 'db/reinfo.sqlite'), { readOnly: true })
+  try {
+    assert.equal(db.prepare('SELECT count(*) n FROM match_dirty').get()!.n, 0)
+  } finally {
+    db.close()
+  }
+})
 
 test('only current SUUMO sales enter detail work, watched first and missing pages skipped for the day', (t) => {
   const store = fixture(t)

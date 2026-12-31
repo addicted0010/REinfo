@@ -1,4 +1,4 @@
-import { load } from 'cheerio/slim'
+import { load } from '../src/html.ts'
 import type { Candidate } from '../src/types.ts'
 import { walkingAccess, type WalkingRoute } from './model.ts'
 

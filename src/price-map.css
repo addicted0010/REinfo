@@ -1,0 +1,383 @@
+.price-map {
+  position: absolute;
+  inset: 0;
+  --timeline-gap: 118px;
+  --low: #008b7b;
+  --high: #ec8e30;
+  --approx-low: #807399;
+  --approx-high: #c1b6d9;
+  --float: 0 3px 18px #09252020, 0 0 0 1px #163e3610;
+}
+.price-map .map-key {
+  padding: 12px 15px;
+  line-height: 1.45;
+  box-shadow: var(--float);
+}
+.price-key .row span {
+  font-size: 11px;
+  color: var(--quiet);
+}
+.price-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  margin: 7px 0;
+}
+.price-legend i,
+.approximate-key i {
+  display: block;
+  width: 11px;
+  height: 11px;
+  background: var(--low);
+  border-radius: 3px;
+}
+.price-legend i + i {
+  margin-left: 6px;
+  background: var(--high);
+}
+.approximate-key {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: #5e4f7a;
+}
+.approximate-key i {
+  flex-shrink: 0;
+  background: linear-gradient(to top, var(--approx-low) 50%, var(--approx-high) 50%);
+}
+.price-map [data-approximate='true'] {
+  --low: var(--approx-low);
+  --high: var(--approx-high);
+}
+.price-approx {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: #513979;
+  background: #eee9f7;
+  font-size: 11px;
+  font-weight: 600;
+}
+.price-map .map-controls {
+  top: var(--map-edge);
+  right: var(--map-edge);
+  box-shadow: var(--float);
+}
+.price-tip,
+.price-message,
+.map-timeline {
+  z-index: 2;
+  box-shadow: var(--float);
+  background: white;
+  position: absolute;
+  border-radius: 14px;
+}
+.price-message {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: max-content;
+  max-width: 85%;
+  padding: 14px 19px;
+  text-align: center;
+}
+.price-message .link {
+  margin: 6px auto 0;
+}
+.price-tip {
+  pointer-events: none;
+  z-index: 3;
+  padding: 9px 13px;
+  font-size: 12px;
+  max-width: 230px;
+  color: #d9ece9;
+  background: #103733f5;
+  border-radius: 10px;
+}
+.price-tip b {
+  display: block;
+  font-size: 13px;
+  margin-block: 3px;
+  color: white;
+}
+.map-timeline {
+  bottom: 34px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  width: min(820px, calc(100% - 108px));
+  gap: 20px;
+  padding: 12px 20px;
+}
+.time-actions,
+.time-labels {
+  display: flex;
+  align-items: center;
+}
+.time-actions .time-play {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: white;
+  background: var(--primary);
+  margin-right: 8px;
+}
+.time-actions .time-play:hover {
+  background: #095e51;
+}
+.time-actions input {
+  font-size: 14px;
+  color-scheme: light;
+  border: none;
+  color: var(--ink);
+  background: transparent;
+  font-weight: 600;
+  padding: 3px 0;
+  width: 132px;
+  text-align: center;
+}
+.time-actions input::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  margin: 0;
+}
+.time-latest {
+  color: var(--primary);
+  background: var(--mint);
+  padding: 5px 10px;
+  font-weight: 550;
+  font-size: 12px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.time-track {
+  flex: 1;
+  min-width: 0;
+}
+.time-track input {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 24px;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  touch-action: pan-y;
+  background:
+    linear-gradient(var(--primary), var(--primary)) left center no-repeat,
+    linear-gradient(var(--edge), var(--edge)) left center/100% 4px no-repeat;
+}
+.time-track input::-webkit-slider-thumb {
+  appearance: none;
+  border-radius: 50%;
+  border: 2px solid white;
+  height: 17px;
+  width: 17px;
+  background: var(--primary);
+  box-shadow: 0 1px 5px #0b4e4666;
+}
+.time-track input::-moz-range-thumb {
+  border: 2px solid white;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 1px 5px #0b4e4666;
+}
+.time-labels {
+  justify-content: space-between;
+  gap: 3px;
+  color: var(--quiet);
+  font-size: 11px;
+}
+.price-map .offline {
+  bottom: var(--timeline-gap);
+}
+.price-map .price-pop {
+  left: var(--map-edge);
+  bottom: var(--timeline-gap);
+  transform: none;
+  width: min(380px, calc(100% - 2 * var(--map-edge)));
+  padding: 10px 15px 0;
+  display: flex;
+  flex-direction: column;
+  max-height: min(380px, 48%);
+  z-index: 3;
+  box-shadow: var(--float);
+}
+.price-heading,
+.price-sub,
+.price-entry {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.price-heading h2 {
+  flex: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.price-summary,
+.price-caption {
+  font-size: 12px;
+}
+.price-summary strong {
+  font-size: 19px;
+  margin-right: 3px;
+  font-weight: 620;
+}
+.price-caption {
+  margin: 3px 0 9px;
+}
+.price-entry {
+  padding: 10px 0;
+  width: 100%;
+  font-size: 12px;
+}
+.price-entry + .price-entry {
+  border-top: 1px solid var(--edge);
+}
+.price-entry > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.price-entry-title {
+  font-size: 13px;
+  font-weight: 550;
+}
+.price-entry:hover,
+.price-entry b {
+  color: var(--primary);
+}
+.price-sub,
+.price-totals small {
+  display: block;
+  font-size: 11px;
+  color: var(--quiet);
+  margin-top: 3px;
+}
+.price-totals {
+  text-align: right;
+}
+.mini-column {
+  vertical-align: middle;
+  display: inline-flex;
+  width: 50%;
+  overflow: hidden;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--mist);
+  margin-right: 8px;
+}
+.mini-column i {
+  background: var(--low);
+}
+.mini-column i + i {
+  background: var(--high);
+}
+@container map (max-width: 720px) {
+  .map-timeline {
+    width: calc(100% - 2 * var(--map-edge));
+    bottom: 43px;
+    padding: 10px 15px;
+    gap: 3px;
+    display: block;
+  }
+  .time-actions {
+    justify-content: space-between;
+  }
+  .time-actions input {
+    font-size: 16px;
+    width: 143px;
+  }
+  .time-actions .time-play {
+    margin: 0;
+  }
+  .price-map {
+    --timeline-gap: 150px;
+  }
+}
+@container map (max-width: 480px) or (max-height: 520px) {
+  .price-map .map-key {
+    padding: 8px 10px;
+    max-width: calc(100% - 75px);
+  }
+  .price-key .muted {
+    font-size: 10.5px;
+    margin-top: 1px;
+  }
+  .price-legend {
+    margin: 4px 0;
+  }
+  .price-map .map-controls button {
+    width: 36px;
+    min-height: 36px;
+  }
+  .price-map .price-pop {
+    max-height: calc(100% - var(--timeline-gap) - 64px);
+  }
+  .price-heading h2 {
+    font-size: 14px;
+  }
+}
+.price-map .map-host {
+  position: absolute;
+}
+.price-map .maplibregl-ctrl-attrib {
+  font-size: 10px;
+  line-height: 15px;
+  max-width: 100%;
+  text-align: right;
+}
+.price-map .maplibregl-ctrl-bottom-right {
+  max-width: 100%;
+}
+.time-labels select {
+  cursor: pointer;
+  border: none;
+  font-size: 11px;
+  padding: 1px;
+  color: var(--primary);
+  background: white;
+}
+.price-label {
+  position: absolute;
+  transform: translateX(-50%);
+  border-radius: 9px;
+  padding: 5px 11px;
+  font-size: 12px;
+  text-align: center;
+  background: #fffffff5;
+  box-shadow: var(--float);
+  max-width: 148px;
+}
+.price-label > span {
+  display: flex;
+  justify-content: center;
+  white-space: nowrap;
+}
+.price-label span span {
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.price-label b {
+  color: var(--primary);
+}
+.price-label[data-approximate='true'] {
+  border: 1px dashed var(--approx-low);
+}
+.price-label[data-approximate='true'] b {
+  color: #5e4f7a;
+}
+.price-label:hover {
+  background: var(--mint);
+}
+@container map (max-width: 360px) {
+  .map-timeline {
+    bottom: 51px;
+  }
+  .price-map {
+    --timeline-gap: 161px;
+  }
+}

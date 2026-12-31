@@ -1,6 +1,7 @@
-import { load } from 'cheerio/slim'
+import { load } from '../src/html.ts'
 import type { Details } from './model.ts'
 import { validImage, type ImageSource } from './suumo.ts'
+import { wardPoint } from '../src/wardGeo.ts'
 
 type Sale = Pick<
   Details,
@@ -74,6 +75,37 @@ function gallery($: ReturnType<typeof load>, id: string): ImageSource[] {
   return photos.sort((a, b) => a.rank - b.rank).map((p) => p.image)
 }
 
+// SUUMO labels this map as the property's vicinity, not a surveyed building
+// coordinate. Never use an agent's map, a viewport alone or arbitrary script data.
+function vicinity($: ReturnType<typeof load>, listing: Sale): Details['sourcePoint'] {
+  const map = $('[id="googleMapCanvas"]')
+  if (map.length !== 1 || !map.is('#mainContents .section_h2 div')) return
+  if (compact(map.closest('.section_h2').find('h2').text()) !== '周辺環境・地図') return
+  const block = wardPoint(listing.address, listing.building)
+  if (!block) return
+  const settings = $('script:not([src])')
+    .toArray()
+    .map((el) => $(el).text().trim())
+    .filter((s) => /^var\s+googleMapsSettings\s*=\s*\{/.test(s))
+  if (settings.length !== 1) return
+  const s = settings[0]
+  if (s.match(/\b(?:initIdo|initKeido|markers)\b/g)?.length !== 3) return
+  const body = /^[^{};]+\{([^{};]+)\bmarkers\s*:\s*new\s+Array\s*\(\s*\{([^{};]+)\}\s*\)\s*\}\s*;?$/.exec(s)
+  if (!body) return
+  const center = /\binitIdo\s*:\s*'(\d+\.\d+)'\s*,\s*initKeido\s*:\s*'(\d+\.\d+)'/.exec(body[1])
+  const marker =
+    /^\s*lat\s*:\s*'(\d+\.\d+)'\s*,\s*lng\s*:\s*'(\d+\.\d+)'\s*,\s*icon\s*:\s*'([^']*)'\s*,\s*click\s*:\s*''\s*$/.exec(
+      body[2],
+    )
+  if (!marker || !center || center[1] !== marker[1] || center[2] !== marker[2]) return
+  if (marker[3] && marker[3] !== '/jj/jjcommon/img/map/icon_map_011.png') return
+  const lat = Number(marker[1]),
+    lng = Number(marker[2])
+  const distance =
+    111320 * Math.hypot(lat - block.lat, (lng - block.lng) * Math.cos((block.lat * Math.PI) / 180))
+  if (distance <= 800) return { lat, lng }
+}
+
 export function saleDetail(html: string, listing: Sale) {
   const $ = load(html)
   const link = $('link[rel="canonical"]')
@@ -141,5 +173,6 @@ export function saleDetail(html: string, listing: Sale) {
       return /^(?:[東西南北]|[南北][東西])$/.test(dir) ? dir : null
     }),
   )
-  return { floor, floors, direction, images: gallery($, url[2]) }
+  const sourcePoint = vicinity($, listing)
+  return { floor, floors, direction, images: gallery($, url[2]), ...(sourcePoint && { sourcePoint }) }
 }

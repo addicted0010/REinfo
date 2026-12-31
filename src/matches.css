@@ -220,6 +220,10 @@
   color: var(--quiet);
   font-size: 12px;
 }
+.match-options .match-mirror {
+  color: #894419;
+  font-weight: 600;
+}
 .match-mobile {
   display: none;
 }

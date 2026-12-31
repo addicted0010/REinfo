@@ -99,26 +99,46 @@ function* reviewRows(db: DatabaseSync, where = '1', binds: string[] = []) {
     if (group && seen.has(group)) continue
     if (group) seen.add(group)
     const links = group?.links ?? [link(row)]
-    const ready = links.every(
-      ({ reasons: r }) =>
-        r.includes('manualReview') ||
-        (r.includes('floor') &&
-          !r.includes('priceConflict') &&
-          !r.includes('feeConflict') &&
-          (r.includes('salePrice') || r.includes('rentPrice') || r.includes('photo2'))),
-    )
-    yield { row, group, links, ready }
+    const mirror = links.some((l) => l.reasons.includes('mirrorPlan'))
+    const ready =
+      mirror ||
+      links.every(
+        ({ reasons: r }) =>
+          r.includes('manualReview') ||
+          (r.includes('floor') &&
+            !r.includes('priceConflict') &&
+            !r.includes('feeConflict') &&
+            (r.includes('salePrice') || r.includes('rentPrice'))),
+      )
+    yield { row, group, links, ready, mirror }
   }
 }
 
-export function priorityListings(db: DatabaseSync) {
+// Count gaps in the same groups the reviewer sees. Treating every edge as a
+// separate pair would promote a group that still needs several detail pages.
+export function saleReviewGroups(db: DatabaseSync) {
+  const groups: { ids: string[]; sameTerms: boolean }[] = []
+  for (const { row, group, links } of reviewRows(db, "json_extract(x.details,'$.kind')='sale'")) {
+    const sameTerms = links.every(
+      ({ reasons }) => reasons.includes('salePrice') && reasons.includes('sameFootprint'),
+    )
+    groups.push({ ids: group?.members ?? [row.a, row.b], sameTerms })
+  }
+  return groups
+}
+
+export function priorityListings(db: DatabaseSync, purpose: 'images' | 'rent' = 'images') {
   const ids = new Map<string, number>()
   const pending: string[][] = []
-  for (const { row, group, ready } of reviewRows(db)) {
-    if (ready) pending.push(group?.members ?? [row.a, row.b])
+  const ordinary: string[][] = []
+  const filter = purpose === 'rent' ? "json_extract(x.details,'$.kind')='rent'" : '1'
+  for (const { row, group, ready } of reviewRows(db, filter)) {
+    const members = group?.members ?? [row.a, row.b]
+    if (ready) pending.push(members)
+    else if (purpose === 'rent') ordinary.push(members)
   }
   // Keep checking exact-price merges alongside pending reviews. An agency
-  // may publish a direction or a floor plan that later separates the unit.
+  // may publish a room number or a mirror plan that later separates the unit.
   const merged = db
     .prepare(
       `WITH exact AS (
@@ -131,8 +151,12 @@ export function priorityListings(db: DatabaseSync) {
     )
     .all()
     .map((r) => JSON.parse(String(r.members)) as string[])
-  // Verify multi-ad groups first; within each tier unresolved work comes first.
-  const groups = [...pending, ...merged].sort((a, b) => Number(b.length > 2) - Number(a.length > 2))
+  // Rental details cover all unresolved candidates before rechecking merges.
+  // Images keep their separate, multi-ad-first ranking.
+  const groups =
+    purpose === 'rent'
+      ? [...pending, ...ordinary, ...merged]
+      : [...pending, ...merged].sort((a, b) => Number(b.length > 2) - Number(a.length > 2))
   groups.forEach((members, rank) => {
     for (const id of members) if (!ids.has(id)) ids.set(id, rank)
   })
@@ -164,6 +188,7 @@ function reviewEvidence(db: DatabaseSync, groups: ReviewGroup[]) {
     missingPhoto: missing('photo'),
     missingDirection: missing('direction'),
     planConflict: reason('planConflict'),
+    mirrorPlan: reason('mirrorPlan'),
     ambiguous: reason('ambiguous'),
     queued: groups.filter((g) => g.ids.some((id) => items.get(id)?.pending)).length,
     pendingImages: rows.reduce((n, r) => n + Number(r.pending), 0),
@@ -205,6 +230,7 @@ function readPage(db: DatabaseSync, params: URLSearchParams, get: (id: string) =
   const state = params.get('state') ?? 'pending'
   const method = params.get('method') || 'all'
   const scope = params.get('scope') ?? 'all'
+  const mirrorOnly = scope === 'suumo' && params.get('priority') === 'mirror'
   const priorityOnly = scope === 'suumo' && params.get('priority') === '1'
   const q = (params.get('q') || '').slice(0, 180).normalize('NFKC').replace(/\s/g, '').toLowerCase()
   const offset = Number(params.get('offset') || 0)
@@ -247,14 +273,19 @@ function readPage(db: DatabaseSync, params: URLSearchParams, get: (id: string) =
   const selected: { row: Row; group?: Group }[] = []
   const priority: ReviewGroup[] = []
   let priorityCount = 0
+  let mirrorCount = 0
   if (scope === 'suumo') {
-    for (const { row, group, ready, links } of reviewRows(db, where, binds)) {
+    for (const { row, group, ready, links, mirror } of reviewRows(db, where, binds)) {
       if (ready) priority.push({ ids: group?.members ?? [row.a, row.b], links })
-      const index = priorityOnly ? priorityCount : counts.pending
-      if (state === 'pending' && (!priorityOnly || ready) && index >= offset && selected.length < limit)
+      // Filter after folding. A mirror may be on a different pair from the
+      // one that matched a station, listing or text filter.
+      const index = mirrorOnly ? mirrorCount : priorityOnly ? priorityCount : counts.pending
+      const visible = mirrorOnly ? mirror : !priorityOnly || ready
+      if (state === 'pending' && visible && index >= offset && selected.length < limit)
         selected.push({ row, group })
       counts.pending++
       if (ready) priorityCount++
+      if (mirror) mirrorCount++
     }
     where += ` AND ${suumo} AND p.state<>'pending'`
   } else if (scope === 'same') where += ` AND ${same}`
@@ -264,7 +295,8 @@ function readPage(db: DatabaseSync, params: URLSearchParams, get: (id: string) =
   const byMethod =
     state === 'confirmed' && method !== 'all' ? (method === 'auto' ? 'p.automatic=1' : 'p.automatic=0') : '1'
   const from = `FROM match_pairs p${filtered || scope !== 'all' ? joins : ''}`
-  let total = state === 'pending' ? (priorityOnly ? priorityCount : counts.pending) : 0
+  let total =
+    state === 'pending' ? (mirrorOnly ? mirrorCount : priorityOnly ? priorityCount : counts.pending) : 0
   for (const r of db
     .prepare(
       `SELECT p.state,count(*) n,count(*) FILTER (WHERE ${byMethod}) selected

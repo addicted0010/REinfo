@@ -6,7 +6,7 @@ import { detailUsage } from './detail-queue.ts'
 
 export type RentTarget = Details & { id: string }
 
-// Check the UI's priority groups, then verify automatic exact matches.
+// Check priority reviews, then ordinary candidates, then verify automatic matches.
 // A URL from an old snapshot alone isn't enough.
 export function rentWork(db: DatabaseSync, day: string, limit: number, rentLimit: number): RentTarget[] {
   if (!rentLimit || !limit || !day) return []
@@ -23,7 +23,7 @@ export function rentWork(db: DatabaseSync, day: string, limit: number, rentLimit
     AND (d.state IS NULL OR (d.state IN ('missing','failed') AND d.checked<=date(?,'-7 days')))
     ORDER BY l.watch DESC,d.checked IS NOT NULL,json_extract(p.value,'$[1]'),l.id`,
     )
-    .all(priorityListings(db), day, day)
+    .all(priorityListings(db, 'rent'), day, day)
   return rows
     .map((r) => ({ ...(JSON.parse(String(r.details)) as Details), id: String(r.id) }))
     .filter(

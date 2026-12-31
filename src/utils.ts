@@ -1,19 +1,5 @@
-import geo from '../data/geo.json'
-import { wardPoint } from './wardGeo'
 import type { Listing, Observation } from './types'
-export type Point = {
-  lat: number
-  lng: number
-  precision: 'building' | 'block' | 'station' | 'manual'
-  source: string
-}
 const normalize = (v: string) => v.normalize('NFKC').replaceAll(/\s/g, '').toLowerCase()
-const places = new Map(Object.entries(geo).map(([name, p]) => [normalize(name), p as Point]))
-export function point(l: Listing): Point | undefined {
-  if (l.lat != null && l.lng != null) return { lat: l.lat, lng: l.lng, precision: 'manual', source: '' }
-  const p = places.get(normalize(l.building))
-  return (!l.address || l.address.includes('品川区') ? p : undefined) ?? wardPoint(l.address, l.building)
-}
 export const same = (v: string, q: string) => normalize(v).includes(normalize(q))
 export const now = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date())
 export const money = (y: number) => fmt(y / 10000, 4)

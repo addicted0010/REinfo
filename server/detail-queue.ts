@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { defaultSettings } from '../src/collection-settings.ts'
+import { saleReviewGroups } from './match-page.ts'
+import { profile } from './match-score.ts'
 import type { Details } from './model.ts'
 import type { saleDetail } from './sale-detail.ts'
 import type { ImageSource } from './suumo.ts'
@@ -7,7 +9,7 @@ import type { ImageSource } from './suumo.ts'
 // The same reader handles lists and details serially. At 20 seconds apart
 // a full batch takes about three hours, longer if the host requires it.
 export const dailyDetailLimit = defaultSettings.detailLimit
-export type SaleTarget = Details & { id: string }
+export type SaleTarget = Details & { id: string; beforeRentals?: boolean }
 
 // Include failed requests even when the listing has no parsed details. The
 // per-market maximum also accounts for rows made before request logs existed.
@@ -27,11 +29,13 @@ export function detailUsage(db: DatabaseSync, day: string) {
   return { day, saleTried, rentTried, tried: saleTried + rentTried }
 }
 
-const dailySales = `
+const salesFrom = `
     FROM listings l JOIN observations o ON o.listing_id=l.id
-    LEFT JOIN sale_details d ON d.listing_id=l.id
+    LEFT JOIN sale_details d ON d.listing_id=l.id`
+const dailySalesWhere = `
     WHERE o.origin='daily' AND o.date=? AND l.id GLOB 'suumo-nc-[0-9]*'
       AND json_extract(l.details,'$.source')='SUUMO' AND json_extract(l.details,'$.kind')='sale'`
+const dailySales = salesFrom + dailySalesWhere
 
 export function detailProgress(db: DatabaseSync, limit = dailyDetailLimit) {
   // A partial crawl can look like a sudden drop in inventory. Wait for both
@@ -92,36 +96,84 @@ export function detailProgress(db: DatabaseSync, limit = dailyDetailLimit) {
   }
 }
 
+function salePriorities(db: DatabaseSync) {
+  const groups = saleReviewGroups(db)
+  const rows = db
+    .prepare('SELECT id,details FROM listings WHERE id IN (SELECT value FROM json_each(?))')
+    .all(JSON.stringify([...new Set(groups.flatMap((group) => group.ids))]))
+  const profiles = new Map(rows.map((r) => [String(r.id), profile(JSON.parse(String(r.details)))]))
+  const priorities = new Map<string, number>()
+  for (const { ids, sameTerms } of groups) {
+    const missing = ids.filter((id) => profiles.get(id)!.floor == null)
+    if (!missing.length) continue
+    // Address precision only breaks ties in the queue. The matcher already
+    // ruled out conflicting address components, including across a group.
+    const first = profiles.get(ids[0])!
+    const sameAddress = ids.every((id) => {
+      const p = profiles.get(id)!
+      return p.ward && p.town && p.numbers.length > 0 && p.numbers.length === first.numbers.length
+    })
+    const rank = !sameTerms ? 4 : missing.length > 1 ? 3 : sameAddress ? 1 : 2
+    for (const id of missing) priorities.set(id, Math.min(rank, priorities.get(id) ?? rank))
+  }
+  return priorities
+}
+
+// Preserve only untried final checks from the most recent complete list.
+// This affects order only. All requests still require today's listing.
+export function preserveSaleReviews(db: DatabaseSync) {
+  const day = detailProgress(db)?.day
+  if (!day) return
+  const priorities = salePriorities(db)
+  const save = db.prepare('INSERT OR IGNORE INTO sale_review_queue VALUES(?,?)')
+  for (const { id } of db.prepare(`SELECT l.id ${dailySales} AND d.checked IS NULL`).all(day)) {
+    const rank = priorities.get(String(id))
+    if (rank === 1 || rank === 2) save.run(id, rank)
+  }
+}
+
 export function detailWork(db: DatabaseSync, day: string, limit = dailyDetailLimit): SaleTarget[] {
-  const used = detailUsage(db, day).tried
+  const remaining = limit - detailUsage(db, day).tried
+  if (remaining <= 0) return []
+  const priorities = salePriorities(db)
   const rows = db
     .prepare(
       `
-    WITH candidates AS (
+    WITH priorities AS MATERIALIZED (
+      SELECT json_extract(value,'$[0]') id,json_extract(value,'$[1]') rank FROM json_each(?)
+    ), candidates AS (
       SELECT a,b FROM match_pairs WHERE (state='pending' OR
         (state='confirmed' AND automatic=1 AND instr(reasons,'"exactListing"')>0))
       AND a GLOB 'suumo-nc-[0-9]*' AND b GLOB 'suumo-nc-[0-9]*'
     )
-    SELECT l.id,l.details ${dailySales}
+    SELECT l.id,l.details,(l.watch OR q.priority IS NOT NULL OR p.rank<=2) early
+    ${salesFrom}
+    LEFT JOIN sale_review_queue q ON q.listing_id=l.id AND json_extract(l.details,'$.floor') IS NULL
+    LEFT JOIN priorities p ON p.id=l.id
+    ${dailySalesWhere}
       AND (d.checked IS NULL OR (d.state IN ('missing','failed') AND d.checked<=date(?,'-7 days')))
-    ORDER BY l.watch DESC,d.checked IS NOT NULL,
+    ORDER BY l.watch DESC,q.priority NULLS LAST,p.rank NULLS LAST,d.checked IS NOT NULL,
       NOT EXISTS(SELECT 1 FROM observations prev WHERE prev.listing_id=l.id AND prev.date<o.date) DESC,
       l.id IN (SELECT a FROM candidates UNION SELECT b FROM candidates) DESC,
-      l.rowid
-    LIMIT ?`,
+      l.rowid`,
     )
-    .all(day, day, Math.max(0, limit - used))
-  return rows
-    .map((r) => ({ ...JSON.parse(String(r.details)), id: String(r.id) }))
-    .filter(
-      (r) =>
-        /^suumo-nc-\d+$/.test(r.id) &&
-        ['shinagawa', 'minato'].some(
-          (ward) =>
-            r.url ===
-            'https://suumo.jp/ms/chuko/tokyo/sc_' + ward + '/nc_' + r.id.slice('suumo-nc-'.length) + '/',
-        ),
+    .iterate(JSON.stringify([...priorities]), day, day)
+  const targets: SaleTarget[] = []
+  for (const row of rows) {
+    const id = String(row.id)
+    const details: Details = JSON.parse(String(row.details))
+    if (!/^suumo-nc-\d+$/.test(id)) continue
+    const suffix = '/nc_' + id.slice('suumo-nc-'.length) + '/'
+    if (
+      !['shinagawa', 'minato'].some(
+        (ward) => details.url === 'https://suumo.jp/ms/chuko/tokyo/sc_' + ward + suffix,
+      )
     )
+      continue
+    targets.push({ ...details, id, beforeRentals: !!row.early })
+    if (targets.length >= remaining) break
+  }
+  return targets
 }
 
 // Use only the published image file for this listing. Request a larger
@@ -191,6 +243,8 @@ export function saveDetail(
   current.floor ??= parsed.floor
   current.floors ??= parsed.floors
   current.direction ||= parsed.direction
+  if (current.lat == null && current.lng == null && parsed.sourcePoint)
+    current.sourcePoint ??= parsed.sourcePoint
   if (current.floor && current.floors && current.floor > current.floors)
     throw Error('SUUMO inconsistent floor count')
   if (JSON.stringify(current) !== row.details)

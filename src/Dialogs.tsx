@@ -646,12 +646,45 @@ export function Dialogs({ modal, close, listing: l, update, visit, toast, reload
                 © OpenStreetMap contributors
               </a>
               <br />
-              国土地理院「住居表示住所」をもとに RE Info 作成。
+              <a href="https://www.e-stat.go.jp/gis" target="_blank" rel="noreferrer">
+                総務省統計局 令和2年国勢調査 町丁・字等別境界
+              </a>{' '}
+              ·{' '}
+              <a href="https://nlftp.mlit.go.jp/isj/" target="_blank" rel="noreferrer">
+                国土交通省 街区レベル位置参照情報 2025
+              </a>{' '}
+              ·{' '}
+              <a href="https://dataset.address-br.digital.go.jp/" target="_blank" rel="noreferrer">
+                デジタル庁 アドレス・ベース・レジストリ
+              </a>{' '}
+              ·{' '}
+              <a href="https://www.houjin-bangou.nta.go.jp/download/zenken/" target="_blank" rel="noreferrer">
+                国税庁法人番号公表サイト
+              </a>{' '}
+              ·{' '}
+              <a href="https://front.geospatial.jp/plateau_portal_site/" target="_blank" rel="noreferrer">
+                東京都 PLATEAU 2025
+              </a>{' '}
+              ·{' '}
+              <a
+                href="https://www.mhlw.go.jp/stf/seisakunitsuite/bunya/kenkou_iryou/iryou/newpage_43373.html"
+                target="_blank"
+                rel="noreferrer"
+              >
+                厚生労働省 医療情報ネット
+              </a>{' '}
+              · 国土地理院「住居表示住所」（RE Info 加工）
             </p>
             <p>
               {t(
-                '地图在线加载。虚线标记为根据街区地址匹配的近似点。楼栋照片不代表室内情况，版权与来源可在图库查看。',
-                '地図はオンラインで取得。破線は住所から算出した概算位置。外観写真は住戸内の写真ではありません。画像の出典はギャラリーに表示します。',
+                '底图在线加载，楼名和地址在本机匹配。3D 默认只显示楼栋匹配、核对过楼名与位置的公寓地图点和手动定位。取消“只看楼栋”可显示近似位置，3D 用灰紫色柱、2D 用虚线标记。多栋楼可能共用门牌参考点。法人登记地址仅供推测。楼栋照片不代表室内情况，版权与来源可在图库查看。',
+                '背景地図はオンラインで取得し、建物名と住所は端末内で照合します。3D の初期表示は建物の照合結果、建物名と位置を照合した物件の地図ピン、手入力地点に限ります。「建物のみ」を解除すると概算位置を 3D では灰紫色の棒、2D では破線で示します。住居番号の代表点は複数棟で共通の場合があります。法人の所在地は推定のみに使用します。外観写真は住戸内の写真ではありません。画像の出典はギャラリーに表示します。',
+              )}
+            </p>
+            <p>
+              {t(
+                'PLATEAU 楼栋位置按门牌、总层数和建筑轮廓匹配。设施地址只作近似参考。点 Google Maps 或 Yahoo!マップ 时，会将楼名和区町丁目发给所选网站。搜索结果不会自动保存。',
+                'PLATEAU の建物は住所、総階数と建物の輪郭を照合します。施設の所在地は概算位置の参考に使います。Google Maps または Yahoo!マップ を選ぶと、建物名と区・町丁目を選択したサイトに送ります。検索結果は自動保存されません。',
               )}
             </p>
           </div>

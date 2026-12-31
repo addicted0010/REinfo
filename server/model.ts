@@ -191,7 +191,29 @@ export function listing(input: unknown, mode: 'manual' | 'import' | 'catalog') {
   }
 }
 
-export type Details = ReturnType<typeof listing>['details']
+// Only an identity-checked portal detail can supply this approximate point.
+// The input allowlist in listing() intentionally excludes it.
+export type Details = ReturnType<typeof listing>['details'] & {
+  sourcePoint?: { lat: number; lng: number }
+  // A reviewed listing can identify a particular wing even when the
+  // original ad has a partial name or the wrong chome. Never import this field.
+  reviewedPoint?: {
+    building: string
+    address: string
+    district: string
+    // A shared project marker does not identify the listing's wing.
+    scope?: 'complex' | 'address'
+    // Exact previous marker of a verified alias, never an address or a proximity match.
+    replaces?: { source: string; lat: number; lng: number }
+    lat: number
+    lng: number
+    source: string
+    reference?: string
+    addressSource?: string
+    modelId?: string
+    pinId?: string
+  }
+}
 export type MediaKind = 'plan' | 'photo'
 
 export function imageType(bytes: Buffer, mime: string) {

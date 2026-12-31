@@ -1,0 +1,14 @@
+[
+  {"district":"品川区大崎三丁目","name":"パークハウス オー・タワー","wing":"パークハウスオータワー タワー棟","way":163563434,"number":"1-1","floors":20,"above":9,"source":"https://library.smtrc.jp/mansion/16914.html","heightSource":"https://www.livable.co.jp/mansion/library/000000058520/overview/"},
+  {"district":"港区白金一丁目","name":"白金ザ・スカイ","wing":"白金ザスカイ東棟","way":1031574148,"number":"2-1","byNumber":true,"floors":45,"above":19,"source":"https://www.m-standard.co.jp/shirokane-the-sky/overview/"},
+  {"district":"港区白金一丁目","name":"白金ザ・スカイ","wing":"白金ザスカイ西棟","way":1031574147,"number":"2-2","byNumber":true,"floors":19,"source":"https://www.m-standard.co.jp/shirokane-the-sky/overview/"},
+  {"district":"品川区小山三丁目","name":"シティタワー武蔵小山","wing":"シティタワー武蔵小山・タワー棟","way":979980274,"number":"14-2","byNumber":true,"floors":41,"above":9,"source":"https://cttw-musashikoyama.mansion-press.com/outline/","heightSource":"https://skyskysky.net/building-japan/13tokyo/09/202024.html"},
+  {"district":"港区高輪一丁目","name":"高輪ザ・レジデンス","wing":"高輪・ザ・レジデンス タワー棟","way":160330799,"number":"27-37","floors":47,"above":9,"source":"https://www.towers-mansion.com/mansion-info/detail.php?id=21"},
+  {"district":"港区白金一丁目","name":"白金タワー","wing":"白金タワー タワー棟","way":160913112,"number":"17-1","floors":42,"above":8,"source":"https://library.smtrc.jp/mansion/14090.html","heightSource":"https://www.mitsui-chintai.co.jp/rf/tatemono/6277"},
+  {"district":"港区芝四丁目","name":"カテリーナ三田タワースイート","wing":"カテリーナ三田タワースイートイーストアーク","way":104112019,"number":"16-2","byNumber":true,"floors":36,"above":28,"source":"https://www.daiwahouse-reit.co.jp/assets/pdf/ja/ncr/topwhats/2006-1221-00001.pdf#page=4"},
+  {"district":"港区芝四丁目","name":"カテリーナ三田タワースイート","wing":"カテリーナ三田タワースイートウエストアーク","way":104112025,"number":"16-1","byNumber":true,"floors":28,"source":"https://www.daiwahouse-reit.co.jp/assets/pdf/ja/ncr/topwhats/2006-1221-00001.pdf#page=4"},
+  {"district":"品川区大崎二丁目","name":"大崎ウエストシティタワーズ","wing":"大崎ウエストシティタワーズW棟","way":187653365,"number":"9-2","byNumber":true,"floors":39,"source":"https://osaki-west-ctw.mansion-press.com/outline/"},
+  {"district":"品川区大崎二丁目","name":"大崎ウエストシティタワーズ","wing":"大崎ウエストシティタワーズE棟","way":187653414,"number":"9-1","byNumber":true,"floors":39,"source":"https://osaki-west-ctw.mansion-press.com/outline/"},
+  {"district":"港区東新橋一丁目","name":"東京ツインパークス","wing":"東京ツインパークス レフトウイング","way":373032505,"number":"10-1","byNumber":true,"floors":47,"source":"https://www.mitsui-chintai.co.jp/rf/tatemono/65701"},
+  {"district":"港区東新橋一丁目","name":"東京ツインパークス","wing":"東京ツインパークス ライトウイング","way":373078569,"number":"10-2","byNumber":true,"floors":47,"source":"https://www.mitsui-chintai.co.jp/rf/tatemono/72737"}
+]

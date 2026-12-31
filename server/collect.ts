@@ -1,17 +1,19 @@
 import { newCondoPage, newCondoUrl } from './new-condo.ts'
 import { newHousePage, newHouseUrl } from './new-house.ts'
 import { join, resolve } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
+import timers from 'node:timers/promises'
 import { statfsSync, statSync } from 'node:fs'
 import sharp from 'sharp'
 import { Store } from './store.ts'
+import type { SaleTarget } from './detail-queue.ts'
 import { defaultDataDir, storage } from './storage.ts'
-import { PublicReader, archive, expire, tokyoDay } from './fetch-public.ts'
+import { PublicReader, archive, expire, imageMaintenanceWaits, tokyoDay } from './fetch-public.ts'
 import { suumoPage, suumoUrl } from './suumo.ts'
 import { collectRent } from './rental-source.ts'
 import { collectSale, collectTowerRent, towerAsOf } from './sale-source.ts'
 import { imageBatchSize, type Batch } from './collection-schema.ts'
 import { activeSources } from '../src/collection-settings.ts'
+import { reachedDailyStart } from '../src/collection-schedule.ts'
 const dir = process.env.REINFO_DATA_DIR || defaultDataDir
 const wards = ['shinagawa', 'minato'] as const
 const kinds = ['rent', 'sale'] as const
@@ -33,19 +35,29 @@ export async function compress(bytes: Buffer, plan: boolean) {
     .toBuffer()
 }
 
-export async function run(root = dir, catalog = resolve(import.meta.dirname, '../data'), reviewOnly = false) {
+export async function run(
+  root = dir,
+  catalog = resolve(import.meta.dirname, '../data'),
+  reviewOnly = false,
+  scheduledDay?: string,
+) {
+  const day = tokyoDay()
+  if (scheduledDay !== undefined && (scheduledDay !== day || !reachedDailyStart(new Date()))) return
   const guard = storage(root)
   const store = new Store(root, catalog)
-  const day = tokyoDay()
   // A saved edit takes effect at the next run. Share one snapshot across
   // the source selection, request pacing, list pagination and media queues.
   const settings = store.settings()
   const active = activeSources(settings)
-  if (!active.count || !store.claim('daily', settings)) {
+  if (
+    !active.count ||
+    (scheduledDay !== undefined && store.lastRun() === day && !store.interrupted()) ||
+    !store.claim('daily', settings)
+  ) {
     store.close()
     return
   }
-  const reader = new PublicReader(store, settings)
+  const reader = new PublicReader(store, settings, day)
   const check = () => {
     guard.check()
     if (day !== tokyoDay()) throw Error('Tokyo calendar day changed')
@@ -164,14 +176,22 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
     // clock, robots policy and pauses) instead of starting a parallel crawler.
     const complete = (kind: 'rent' | 'sale') =>
       scopes.filter((s) => s.kind === kind).every((s) => !s.stop && s.b.total <= maxPages)
-    if (active.rentDetailLimit && complete('rent') && !store.paused('suumo.jp')) {
-      if (!(await detailPages('rent'))) return
-    }
-    // Re-read today's remaining shared quota after the rental checks.
-    if (active.sale && active.detailLimit && complete('sale') && !store.paused('suumo.jp'))
-      await detailPages('sale')
+    if (!active.detailLimit || store.paused('suumo.jp')) return
+    // Reserve only eligible rental requests. Both queues already subtract
+    // today's attempts, including timeouts. Build a single plan so a failed
+    // early request cannot get a second attempt in the final batch.
+    const rentals = active.rentDetailLimit && complete('rent') ? store.rentWork(day, settings) : []
+    const sales =
+      active.sale && complete('sale') ? store.detailWork(day, active.detailLimit - rentals.length) : []
+    const early = sales.filter((target) => target.beforeRentals)
+    const later = sales.filter((target) => !target.beforeRentals)
+    if (!(await detailPages('sale', early))) return
+    if (!(await detailPages('rent', rentals))) return
+    await detailPages('sale', later)
   }
-  async function detailPages(kind: 'rent' | 'sale') {
+  async function detailPages(kind: 'rent' | 'sale', targets: SaleTarget[]) {
+    if (!targets.length) return true
+    if (store.paused('suumo.jp')) return false
     const rent = kind === 'rent'
     const batch = scope('SUUMO', 'all', rent ? 'rent-detail' : 'detail')
     let read = 0,
@@ -179,7 +199,6 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
       failed = 0,
       consecutive = 0,
       stopped = false
-    const targets = rent ? store.rentWork(day, settings) : store.detailWork(day, active.detailLimit)
     const miss = (id: string, state: 'missing' | 'failed') =>
       rent ? store.missRentDetail(id, day, state) : store.missSaleDetail(id, day, state)
     for (const target of targets) {
@@ -234,11 +253,31 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
     if (!active.imageLimit) return
     const b = scope('SUUMO', 'all', 'media')
     const host = 'img01.suumo.com'
+    const midnight = Date.parse(day + 'T00:00:00+09:00') + 86400000
+    let maintenance = store.imageMaintenanceCount(day)
+    let recovering = false
     let consecutive = 0
-    for (;;) {
+    batches: for (;;) {
       const batchSize = imageBatchSize(store.tried(day), active.imageLimit)
       if (!batchSize || day !== tokyoDay()) return
-      if (store.paused(host)) return
+      if (maintenance > imageMaintenanceWaits.length) {
+        fail(b, Error(host + ' maintenance: daily recovery limit reached'))
+        return
+      }
+      const pause = store.activePause(host)
+      if (pause) {
+        if (pause.reason !== 'maintenance') return
+        if (pause.until >= midnight) {
+          fail(b, Error(host + ' maintenance: deferred to next Tokyo day'))
+          return
+        }
+        // Keep the existing lease and reader. Only this task sleeps, so
+        // list and detail collection continue on their own host clock.
+        log('SUUMO media maintenance', { day, maintenance, resumeAt: new Date(pause.until).toISOString() })
+        await timers.setTimeout(Math.max(1, pause.until - Date.now()))
+        recovering = true
+        continue
+      }
       check()
       if (statSync(guard.file).size > 300e9) {
         fail(b, Error('300 GB media budget'))
@@ -248,7 +287,7 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
       if (!next.length) {
         if (!browsing) return
         // Later pages can add jobs even after the first batch drains.
-        await delay(30_000)
+        await timers.setTimeout(30_000)
         continue
       }
       const urls = new Set()
@@ -263,11 +302,23 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
           if (tokyoDay() !== day) return
           check()
           store.saveImage(job, day, webp)
+          if (recovering) {
+            log('SUUMO media resumed', { day, maintenance, attempted: store.tried(day) })
+            recovering = false
+          }
           await store.indexPlans()
           consecutive = 0
         } catch (e) {
+          if (day !== tokyoDay()) return
           const error = errorText(e)
-          if (store.paused(host) || error.includes('disallowed')) {
+          const pauseReason = store.paused(host)
+          if (pauseReason === 'maintenance') {
+            // No image response was received. Leave this job queued and
+            // reload priorities and the remaining allowance after the pause.
+            maintenance = store.imageMaintenanceCount(day)
+            continue batches
+          }
+          if (pauseReason || error.includes('disallowed')) {
             fail(b, e)
             return
           }
@@ -288,7 +339,7 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
     // sources. Require complete lists and the same lease, pacing and budgets.
     if (reviewOnly) {
       if (active.rentDetailLimit && store.rentalListsComplete(day) && !store.paused('suumo.jp')) {
-        if (!(await detailPages('rent'))) process.exitCode = 1
+        if (!(await detailPages('rent', store.rentWork(day, settings)))) process.exitCode = 1
       }
       return
     }
@@ -311,4 +362,9 @@ export async function run(root = dir, catalog = resolve(import.meta.dirname, '..
     store.close()
   }
 }
-if (import.meta.main) await run(undefined, undefined, process.argv.includes('--review-rentals'))
+if (import.meta.main) {
+  const scheduledDay = process.argv
+    .find((arg) => arg.startsWith('--scheduled-day='))
+    ?.slice('--scheduled-day='.length)
+  await run(undefined, undefined, process.argv.includes('--review-rentals'), scheduledDay)
+}

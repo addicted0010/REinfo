@@ -12,6 +12,7 @@ import type { Batch } from './collection-schema.ts'
 import { activeSources } from '../src/collection-settings.ts'
 
 const agent = 'REInfo/0.3 (personal property monitor)'
+export const imageMaintenanceWaits = [60 * 60_000, 120 * 60_000] as const
 class TransientError extends Error {}
 
 export const tokyoDay = (at = new Date()) =>
@@ -39,11 +40,13 @@ export function archive(root: string, b: Batch, html: string) {
 
 export class PublicReader {
   private store: Store
+  private day?: string
   private gaps = new Map<string, number>()
   private rules = new Map<string, ReturnType<typeof robots>>()
   private next = new Map<string, number>()
-  constructor(store: Store, settings = store.settings()) {
+  constructor(store: Store, settings = store.settings(), day?: string) {
     this.store = store
+    this.day = day
     const active = activeSources(settings)
     // The map is also the host allowlist, checked before loading robots.txt.
     if (active.rent || active.sale || active.condo || active.house)
@@ -67,11 +70,14 @@ export class PublicReader {
     if (ms > Date.now()) await timers.setTimeout(ms - Date.now())
     const gap = Math.max(this.gaps.get(host)!, 1000 * (this.rules.get(host)?.getCrawlDelay('REInfo') || 0))
     const started = Date.now()
+    // A host delay or a sleeping Mac can take us past Tokyo midnight.
+    const day = tokyoDay(new Date(started))
+    if (this.day && this.day !== day) throw Error('Tokyo calendar day changed')
     const kind = requestResource(u, resource)
     const id =
       kind &&
       this.store.startRequest(
-        tokyoDay(new Date(started)),
+        day,
         started,
         kind,
         attempt,
@@ -88,7 +94,7 @@ export class PublicReader {
     }
     this.next.set(host, Date.now() + gap)
     try {
-      const body = await this.download(u, resource, result)
+      const body = await this.download(u, resource, result, day)
       result.elapsedMs = Math.max(0, Date.now() - started)
       result.outcome = 'ok'
       // Keep the response and the validation of that very page together.
@@ -111,7 +117,7 @@ export class PublicReader {
     }
   }
 
-  private async download(u: URL, resource: 'robots' | 'page' | 'image', result: RequestResult) {
+  private async download(u: URL, resource: 'robots' | 'page' | 'image', result: RequestResult, day: string) {
     const host = u.hostname
     const response = await fetch(u, {
       headers: {
@@ -137,8 +143,14 @@ export class PublicReader {
     const retryAt = Math.min(Number.MAX_SAFE_INTEGER, Date.now() + (result.retryAfterMs ?? 0))
     const reject = (problem: string): never => {
       result.outcome = problem
-      if (problem === 'maintenance')
-        this.store.pause(host, 'maintenance', Math.max(Date.now() + 3600000, retryAt))
+      if (problem === 'maintenance') {
+        // The current request is still pending in the journal until finally.
+        const wait =
+          host === 'img01.suumo.com'
+            ? (imageMaintenanceWaits[this.store.imageMaintenanceCount(day)] ?? 3600000)
+            : 3600000
+        this.store.pause(host, 'maintenance', Math.max(Date.now() + wait, retryAt))
+      }
       if (problem === 'verification') this.store.pause(host, 'verification required', Number.MAX_SAFE_INTEGER)
       throw Error(
         host +

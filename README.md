@@ -34,17 +34,46 @@ In **筛选 / 絞り込み**, open **线路与车站 / 沿線・駅**. Pick a li
 
 The picker shows stations in the current data. Multiple selections match any one station. Interchanges share a single selection across lines. See the [station catalog and sources](design/rail.md).
 
+### Compare prices per m² in 3D
+
+On the map, open **3D 单价 / 3D 単価** (requires WebGL). Choose sale prices (in units of ¥10,000/m²) or monthly rents (¥/m²) on the left. Each column rises from zero to the lowest asking price per m² at that point. A second segment extends to the highest price if it differs. Each map point keeps one column at every zoom level. Tap it to browse listings by building.
+
+The timeline starts on the latest recorded day. Drag or press play to skip gaps and compare dates at the same scale, or pick a day on the calendar. For longer histories, switch between the last 30 days and the full timeline. Missing days stay blank. Listings without an area or location have no column.
+
+Both maps match building names within the same ward and town subdivision on your device. The 3D view starts with **只看楼栋** (buildings only) enabled. It shows matched building outlines, property pins checked by name and location, and manual pins. The legend counts homes without a building match on the selected day. Clear the checkbox to include approximate locations in muted purple. The 2D view includes them by default. Open a marker to see how its location was determined. Building popups show coordinates and a link to view the point in Google Maps. A property pin can identify a building without an outline and may differ from its entrance or centre. In a 2D popup, tap the pin edit icon next to an ad to adjust its position. The correction applies to that ad in both maps, stays in this browser and can be reset.
+
+Select one building in either map popup to search for a published property address or open **Google Maps** or **Yahoo!マップ** by building name and district. These manual links send a query only when clicked. Their results stay on the external site. `node scripts/map_search_queue.ts` writes matched building points to `.local/building-coordinates.csv` and unresolved searches to `.local/map-search.html`. The export excludes approximate and manual pins. The search list skips anonymous ads and titles that look like room numbers or advertising.
+
+The local Codex task runs `npm run map:daily` at **12:30 Tokyo time** each day. It opens Google Maps in local Chrome only for new unresolved building names and unfinished searches. Once the building and district match, it saves the marker coordinates from the place URL to SQLite. See `.local/map-google-confirmed.csv` for saved groups and `.local/map-google-review.csv` for ambiguous cases. Cases awaiting review are skipped on subsequent runs. Use `npm run map:preview` for a read-only offline count.
+
+For manual batches, run `node scripts/map_search_queue.ts --daily --next 80` to export up to 80 new or unfinished building searches to `.local/map-next.json`. Put only the `key` values you actually searched in a JSON array. Run `node scripts/map_search_queue.ts --checked keys.json --next 80` to record them and export the next batch. If midnight in Tokyo has passed, add `--assigned-day YYYY-MM-DD` using the exported `assignedDay` before reassigning the remaining names.
+
+`--daily` and `--next` default to 1,800 building names per Tokyo day. This local policy leaves 20% headroom. The [search rate limiter](scripts/map_search_rate.ts) manages request spacing and cooldowns across workers. The list shows all outstanding assignments and how many can still be exported today. At the cap, `--next` writes an empty array. The next day's run picks up unfinished names. For manual runs, pass `--limit 50` to adjust the daily cap or `--all-pending` to lift it for that invocation.
+
+`map_search_queue.ts` keeps assignments in `.local/map-review-days.json` and completed searches in `.local/map-checked-days.json`. It does not search external sites or schedule tasks.
+
 ## What you can track
 
 | View | How it works |
 | --- | --- |
-| Listings and map | Search by building or station, save favorites, inspect price history, and attach photos and floor plans. Approximate block locations use dashed markers. |
-| Duplicate review | Compare addresses, room details, fees, floor plans, and photos. The app groups strong matches within each site before comparing across sites. Review starts with SUUMO. Compare any two ads in a suggested group or confirm the whole group. Each link can be undone and each ad keeps its own history. |
+| Listings and map | Search by building or station, save favorites, inspect price history, and attach photos and floor plans. Dashed markers indicate approximate locations. |
+| Duplicate review | The app groups listings within each site before comparing across sites. Review starts with SUUMO. Compare any two ads in a suggested group or confirm the whole group. Each link can be undone and each ad keeps its own history. |
 | New homes | Follow new condominium sales phases and detached houses separately. A project's advertised range may span multiple units. |
 | Market and rent samples | Compare ward-level asking-price medians after filtering and grouping by unit. Explore a separate, attributed rental sample or run a rent-versus-buy calculation. |
 | Collection status | Check each source's last run, coverage, failures, and the number of images waiting to download. |
 
 The app uses the shortest reported direct walk to a station and estimates age from the advertised age when the completion month is unknown. A missing value excludes a listing only when you filter on that field. A listing disappearing from a search does not establish a sale or lease.
+
+### Matching SUUMO listings
+
+The app compares rentals and resales separately. It automatically groups listings in the same building when the floor, exact area and asking price on a shared observation date all match. Both listings must name the same building after normalization. A partial address is sufficient if the known ward, neighborhood and address numbers agree. Unit numbers are optional, but listings with different known unit numbers stay separate. This rule ignores layout, orientation, fees and ordinary differences in the drawings. Matching photos and floor plans cannot substitute for the four fields. Photos alone never trigger priority review.
+
+Use the **疑似镜像** filter to review potentially mirrored floor plans by hand. Basic detection runs locally. For additional checks that account for scale and margins on macOS or Linux, run these commands from the project root with `uv`, then restart the server.
+
+```sh
+uv venv --python 3.11 .local/vision
+uv pip install --python .local/vision/bin/python opencv-python-headless==5.1.0.95
+```
 
 ## Optional collection
 
@@ -54,9 +83,10 @@ Start with the [source notes](design/sources.md) and check that your intended us
 - For **LIFULL HOME’S**, import a saved unit archive in HTML or enter observations manually.
 - Open **Collection status → Collection settings** to choose automatic sources and listing types, set request intervals, and adjust SUUMO page and image limits. Changes apply to the next run. Set the daily detail or image limit to 0 to pause that work. Turning off a source preserves its history and queued images.
 - Run `npm run collect` for a single pass. The default local image budget is 6,000 attempts per Tokyo day. Compressed source pages are kept for up to 30 days.
-- After price collection, SUUMO rentals and resale apartments share a default daily budget of 540 detail requests. Up to 120 go to priority rental candidates still listed that day, with watched and multi-ad groups first. Resale apartments can use the remaining budget. Adjust both limits on the collection status page.
+- Once both wards’ lists are complete, SUUMO rentals and resales share a default daily budget of 540 detail requests. The app reserves up to 120 for eligible rentals. It checks watched resales first, then groups where only one resale listing lacks a floor number. Groups with equally detailed addresses come first. Rentals follow, then groups with multiple missing floor numbers and other resales. Adjust both limits on the collection status page.
 - The duplicate review page shows which groups lack floor plans or photos. Downloads prioritize plans and interior photos for those groups. New evidence triggers another comparison. The collector checks the listing identity before filling in the floor, building height in floors, orientation, photos, and floor plan. A redirect to a building page does not establish that a unit has sold. The collection status page estimates time to the first check of every active ad using up to seven days of new listings. It excludes the initial import, retries and image downloads.
-- On macOS, `npm run install-daily` installs a per-user LaunchAgent for **06:15 local time**. Use the Tokyo time zone, stay logged in, and keep storage available. After a reboot, start the web app again. See the [scheduler notes](design/architecture.md#每日采集) for details.
+- If SUUMO redirects an image request to a maintenance page, the collector waits one hour before resuming, then two hours if it happens again. A longer `Retry-After` takes precedence. After two restarts or at Tokyo midnight, unfinished jobs stay queued for the next run.
+- On macOS, `npm run install-daily` installs a per-user LaunchAgent for **08:00 local time**. Use the Tokyo time zone, stay logged in, and keep storage available. After a reboot, start the web app again. See the [scheduler notes](design/architecture.md#每日采集) for details.
 
 ## Storage and access
 
@@ -72,7 +102,7 @@ For a full backup, stop both the web app and collector and copy the database dir
 
 ## Development and credits
 
-Run `npm test` for the test suite. For development, run `npm run server` and `npm run dev` in separate terminals. The React and Leaflet frontend uses Vite to proxy API requests to Node.
+Run `npm test` for the test suite. For development, run `npm run server` and `npm run dev` in separate terminals. The React frontend uses Vite to proxy API requests to Node. It uses Leaflet for 2D maps and loads MapLibre GL JS only in 3D.
 
 The [architecture](design/architecture.md), [data sources and image credits](design/sources.md), and [rental sample notes](design/datasets.md) are in Chinese. The repository includes a public rental sample, map reference data, and two credited building photos. Local listing histories, captured media, and optional REINS report extracts are excluded.
 

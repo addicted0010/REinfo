@@ -35,6 +35,11 @@ export function collectionSchema(db: DatabaseSync) {
   listing_id TEXT PRIMARY KEY REFERENCES listings(id), checked TEXT NOT NULL,
   state TEXT NOT NULL CHECK(state IN ('read','missing','failed','archive')), evidence TEXT
  ) STRICT;
+ CREATE TABLE IF NOT EXISTS sale_review_queue(
+  listing_id TEXT PRIMARY KEY REFERENCES listings(id), priority INTEGER NOT NULL CHECK(priority IN (1,2))
+ ) STRICT;
+ CREATE TRIGGER IF NOT EXISTS sale_review_attempt AFTER INSERT ON sale_details BEGIN
+ DELETE FROM sale_review_queue WHERE listing_id=NEW.listing_id; END;
  CREATE TABLE IF NOT EXISTS rent_details(
   listing_id TEXT PRIMARY KEY REFERENCES listings(id),checked TEXT NOT NULL,
   state TEXT NOT NULL CHECK(state IN ('read','missing','failed'))
@@ -110,7 +115,15 @@ export function report(db: DatabaseSync, imageLimit = dailyImageLimit) {
       `SELECT count(*) links,sum(kind='plan') plans,(SELECT count(*) FROM image_blobs) uniqueImages,(SELECT count(*) FROM image_jobs WHERE state='pending') pending,(SELECT count(*) FROM image_jobs WHERE state='failed') failed FROM image_links`,
     )
     .get()
-  const pauses = db.prepare('SELECT host,reason FROM site_pause WHERE until_ms>?').all(Date.now())
+  const pauses = db
+    .prepare('SELECT host,reason,until_ms FROM site_pause WHERE until_ms>?')
+    .all(Date.now())
+    .map(({ host, reason, until_ms }) => ({
+      host,
+      reason,
+      ...(reason === 'maintenance' &&
+        Number.isFinite(new Date(Number(until_ms)).getTime()) && { until: Number(until_ms) }),
+    }))
   // A failed attempt that will be retried consumes budget but stays in the
   // queue. Completed tasks count even if several share one image file.
   // A gallery can be restored between scheduled runs. Keep the last price

@@ -1,4 +1,4 @@
-import { load } from 'cheerio/slim'
+import { load } from '../src/html.ts'
 
 const wards = { shinagawa: '品川区', minato: '港区' }
 type Ward = keyof typeof wards
@@ -88,7 +88,7 @@ export function newHousePage(
     const empty =
       count === '0' ||
       /新築戸建て販売情報を0件掲載|(?:該当する|条件に合う)物件[はが](?:ありません|ございません|見つかりません)/.test(
-        compact($.root().text()),
+        compact($.text()),
       )
     if (page !== 1 || total !== 1 || Number(count) || !empty)
       throw Error('SUUMO no reliable new house listings')

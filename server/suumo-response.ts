@@ -1,4 +1,4 @@
-import { load } from 'cheerio/slim'
+import { load, HtmlLimitError } from '../src/html.ts'
 
 // Classify the destination without following it or saving its query string.
 export function redirectKind(url: URL, location: string | null) {
@@ -24,12 +24,18 @@ export function redirectKind(url: URL, location: string | null) {
 // Do not interpret words in ad copy or footer links as site-wide messages.
 export function pageProblem(url: URL, contentType: string | null, body: Buffer) {
   const html = body.toString('utf8')
-  const $ = load(html)
+  let $
+  try {
+    $ = load(html)
+  } catch (error) {
+    if (error instanceof HtmlLimitError) return 'invalid-content'
+    throw error
+  }
   const title = $('title').first().text().trim()
   const headings = [title, $('h1').first().text()]
   if (!$('tr > th, .property_unit, .cassetteitem').length) {
     $('script, style').remove()
-    headings.push($.root().text().slice(0, 500))
+    headings.push($.text().slice(0, 500))
   }
   const notice = headings.join(' ').normalize('NFKC').replace(/\s+/g, ' ')
   if (

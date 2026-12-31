@@ -1,16 +1,34 @@
 import { selectedRoute } from './transit'
 import type { PropertyFilters } from './property-filters'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { LocateFixed, Minus, Plus, X, ChevronLeft, ChevronRight } from 'lucide-react'
+import {
+  Box,
+  MapPinPen,
+  Map as FlatMap,
+  LocateFixed,
+  Minus,
+  Plus,
+  X,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react'
 import { useI18n, ageLabel, type Text } from './i18n'
-import { point, last, money, type Point } from './utils'
+import { last, money } from './utils'
+import { atBuilding, type Point, type Locate } from './locations'
+import { LocationLabel, PropertyCoordinates } from './LocationLabel'
+import { MapSearch } from './MapSearch'
+import type { useLocations } from './use-locations'
 import type { Listing } from './types'
-import areas from '../data/wardGeo.json'
+import { attribution, districts, tileUrl, type MapCamera } from './map-base'
+import { buildingKey } from './map-prices'
+import type { MapHistory } from './use-map-history'
+import { PinEditor } from './PinEditor'
 import './map-extra.css'
 
 interface Props {
+  locate: Locate
   filters: PropertyFilters
   listings: Listing[]
   selected?: Listing
@@ -18,50 +36,49 @@ interface Props {
   onDetail: (l: Listing) => void
 }
 
-const districts = new Map(
-  Object.entries(areas).flatMap(([ward, info]) =>
-    Object.entries(info.centers).map(([name, coordinates]) => [coordinates.join(), ward + name] as const),
-  ),
-)
-const nameOf = (l: Listing) => l.building.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
 type Group = {
   pos: L.LatLng
-  precision: Point['precision']
+  point: Point
   location: string
   buildings: Map<string, string>
   items: Listing[]
   sale: number
   rent: number
 }
-function ranges(listings: Listing[]) {
+function ranges(listings: Listing[], locate: Locate) {
   const groups = new Map<string, Group>()
   const counts = new Map<string, number>()
-  let count = 0
+  let count = 0,
+    approximate = 0
   for (const l of listings) {
-    const p = point(l)
+    const p = locate(l)
     if (!p) continue
     const key = [p.lat, p.lng].join()
     let group = groups.get(key)
     if (!group) {
       group = {
         pos: L.latLng(p.lat, p.lng),
-        precision: p.precision,
-        location: districts.get(key) || '',
+        point: p,
+        location: p.reference || districts.get(key) || '',
         buildings: new Map(),
         items: [],
         sale: 0,
         rent: 0,
       }
       groups.set(key, group)
+      if (!atBuilding(p)) approximate++
+    } else if (atBuilding(group.point) && !atBuilding(p)) {
+      group.point = p
+      approximate++
     }
     group.items.push(l)
-    group.buildings.set(nameOf(l), l.building)
+    group.buildings.set(buildingKey(l, p), l.building)
     group[l.kind] = Math.min(group[l.kind] || Infinity, last(l.history).yen)
     const ward = l.address.match(/^(?:東京都)?(品川区|港区)/)?.[1]
     if (ward) counts.set(ward, (counts.get(ward) ?? 0) + 1)
     count++
   }
-  return { groups: Array.from(groups.values()), counts, count }
+  return { groups: Array.from(groups.values()), counts, count, approximate }
 }
 
 function fit(map: L.Map, groups: Group[]) {
@@ -113,21 +130,30 @@ const pageSize = 16
 function LocationPopup({
   filters,
   group,
+  edit,
+  locate,
   selected,
   onSelect,
   onDetail,
-}: Pick<Props, 'onDetail' | 'onSelect' | 'filters'> & { group: Group; selected: Listing }) {
+}: Pick<Props, 'onDetail' | 'onSelect' | 'filters' | 'locate'> & {
+  group: Group
+  selected: Listing
+  edit: (l: Listing) => void
+}) {
   const { t } = useI18n()
   const [building, choose] = useState('')
   const [index, move] = useState(0)
   const many = group.buildings.size > 1
   const filtered = useMemo(() => {
-    const rows = building ? group.items.filter((item) => nameOf(item) === building) : group.items
+    const rows = building
+      ? group.items.filter((item) => buildingKey(item, locate(item)) === building)
+      : group.items
     if (!rows.includes(selected) || rows[0] === selected) return rows
     return [selected, ...rows.filter((l) => l !== selected)]
-  }, [group, selected, building])
+  }, [group, selected, building, locate])
   const pages = Math.ceil(filtered.length / pageSize)
   const page = Math.min(index, Math.max(0, pages - 1))
+  const position = many && !building ? group.point : locate(filtered[0] ?? selected) ?? group.point
   const heading = many ? group.location || t('同一位置', '同じ地点') : selected.building
   return (
     <section className="map-pop panel location-pop" aria-label={heading}>
@@ -138,16 +164,15 @@ function LocationPopup({
         </button>
       </div>
       <div className="muted location-caption">
-        {!many && selected.address && selected.address + ' · '}
-        {group.precision === 'block'
-          ? t('街区近似', '概算位置')
-          : group.precision === 'manual'
-            ? t('手动定位', '手入力')
-            : t('楼栋位置', '建物位置')}
+        {!many &&
+          (position.reference || selected.address) &&
+          (position.reference || selected.address) + ' · '}
+        <LocationLabel point={position} shared={many && !building} />
         {' · '}
         {filtered.length}
         {t(' 份档案', '件')}
       </div>
+      <PropertyCoordinates point={position} />
       {(many || pages > 1) && (
         <div className="location-pickers">
           {many && (
@@ -192,41 +217,49 @@ function LocationPopup({
           )}
         </div>
       )}
+      {(!many || building) && filtered[0] && <MapSearch listing={filtered[0]} />}
       <div className="location-items" key={building + '-' + page}>
         {filtered.slice(page * pageSize, (page + 1) * pageSize).map((l) => {
           const q = last(l.history)
           const age = ageLabel(l, t)
           const { station, walk } = selectedRoute(l, filters) ?? l
           return (
-            <button className="popup-row" onClick={() => onDetail(l)} key={l.id}>
-              {many && <strong>{l.building}</strong>}
-              <span className="location-facts">
-                <span>
-                  {l.kind === 'sale' ? t('出售', '売買') : t('出租', '賃貸')}　
-                  {l.floor && l.floor + t('楼', '階')} {l.room && '#' + l.room} {l.layout}{' '}
-                  {l.area && l.area + ' ㎡'}
-                  {(station || walk != null || age) && (
+            <div className="location-row" key={l.id}>
+              <button className="popup-row" onClick={() => onDetail(l)}>
+                {many && <strong>{l.building}</strong>}
+                <span className="location-facts">
+                  <span>
+                    {l.kind === 'sale' ? t('出售', '売買') : t('出租', '賃貸')}　
+                    {l.floor && l.floor + t('楼', '階')} {l.room && '#' + l.room} {l.layout}{' '}
+                    {l.area && l.area + ' ㎡'}
+                    {(station || walk != null || age) && (
+                      <small>
+                        {[
+                          station && station + t('站', '駅'),
+                          walk != null && t('步行 ' + walk + ' 分钟', '徒歩' + walk + '分'),
+                          age,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </small>
+                    )}
                     <small>
-                      {[
-                        station && station + t('站', '駅'),
-                        walk != null && t('步行 ' + walk + ' 分钟', '徒歩' + walk + '分'),
-                        age,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
+                      {q.end || q.date} · {l.source === 'Manual' ? t('手动录入', '手入力') : l.source}
                     </small>
-                  )}
-                  <small>
-                    {q.end || q.date} · {l.source === 'Manual' ? t('手动录入', '手入力') : l.source}
-                  </small>
+                  </span>
+                  <b className="row">
+                    {money(q.yen)} {t('万', '万円')}
+                    {l.kind === 'rent' ? '/月' : ''}
+                    <ChevronRight size={16} />
+                  </b>
                 </span>
-                <b className="row">
-                  {money(q.yen)} {t('万', '万円')}
-                  {l.kind === 'rent' ? '/月' : ''}
-                  <ChevronRight size={16} />
-                </b>
-              </span>
-            </button>
+              </button>
+              {l.lat == null && (
+                <button className="edit-pin icon" title={t('校正位置', '位置を修正')} onClick={() => edit(l)}>
+                  <MapPinPen size={17} />
+                </button>
+              )}
+            </div>
           )
         })}
       </div>
@@ -234,12 +267,108 @@ function LocationPopup({
   )
 }
 
-export default function MapView({ filters, listings, selected, onSelect, onDetail }: Props) {
+const PriceMap = lazy(() => import('./PriceMap'))
+
+type MapProps = Omit<Props, 'locate'> & {
+  locations: ReturnType<typeof useLocations>
+  buildingsOnly: boolean
+  setBuildingsOnly: (enabled: boolean) => void
+  priceKind?: Listing['kind']
+  candidates: Listing[]
+  timeline: MapHistory
+  switchMode: (enabled: boolean) => void
+}
+
+export default function MapView({
+  priceKind,
+  switchMode,
+  candidates,
+  timeline,
+  locations,
+  buildingsOnly,
+  setBuildingsOnly,
+  ...props
+}: MapProps) {
+  const { t } = useI18n()
+  const camera: MapCamera = useRef(null)
+  if (locations.loading)
+    return <div className="no-hit">{t('加载楼栋与门牌…', '建物と住所を読み込み中…')}</div>
+  return (
+    <>
+      <div className="map-modes switch" role="group" aria-label={t('地图模式', '地図モード')}>
+        <button aria-pressed={!priceKind} onClick={() => priceKind && switchMode(false)}>
+          <FlatMap size={16} />
+          {t('2D 地图', '2D 地図')}
+        </button>
+        <button aria-pressed={!!priceKind} onClick={() => !priceKind && switchMode(true)}>
+          <Box size={16} />
+          {t('3D 单价', '3D 単価')}
+        </button>
+        <label
+          className="building-filter"
+          title={t('只显示匹配到楼栋或手动定位的房源', '建物を照合できた物件と手入力の地点のみ表示')}
+        >
+          <input
+            type="checkbox"
+            checked={buildingsOnly}
+            onChange={(e) => {
+              props.onSelect(null)
+              setBuildingsOnly(e.target.checked)
+            }}
+          />
+          {t('只看楼栋', '建物のみ')}
+        </label>
+      </div>
+      {locations.failed && (
+        <button className="offline" onClick={locations.retry}>
+          {t('楼栋与门牌数据加载失败，点此重试', '建物・住所データの取得に失敗しました。再試行')}
+        </button>
+      )}
+      {priceKind ? (
+        <Suspense fallback={<div className="no-hit">{t('加载 3D 地图…', '3D 地図を読み込み中…')}</div>}>
+          <PriceMap
+            {...props}
+            buildingsOnly={buildingsOnly}
+            locate={locations.locate}
+            camera={camera}
+            kind={priceKind}
+            candidates={candidates}
+            timeline={timeline}
+          />
+        </Suspense>
+      ) : (
+        <StandardMap
+          {...props}
+          buildingsOnly={buildingsOnly}
+          adjust={locations.adjust}
+          locate={locations.locate}
+          camera={camera}
+        />
+      )}
+    </>
+  )
+}
+
+function StandardMap({
+  filters,
+  adjust,
+  buildingsOnly,
+  locate,
+  listings,
+  selected,
+  onSelect,
+  onDetail,
+  camera,
+}: Props & { camera: MapCamera; buildingsOnly: boolean; adjust: ReturnType<typeof useLocations>['adjust'] }) {
   const { t, lang } = useI18n()
   const host = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
+  const previousMode = useRef(buildingsOnly)
+  const automatic = useRef<{ center: L.LatLng; zoom: number }>(null)
+  const [editing, setEditing] = useState<string>()
+  const adjusting = !!editing && editing === selected?.id
   const [offline, setOffline] = useState(false)
-  const { groups, counts, count } = useMemo(() => ranges(listings), [listings])
+  const { groups, counts, count, approximate } = useMemo(() => ranges(listings, locate), [listings, locate])
   const signature = groups
     .map((g) => g.pos.toString())
     .sort()
@@ -257,19 +386,8 @@ export default function MapView({ filters, listings, selected, onSelect, onDetai
     L.control.attribution({ prefix: false, position: 'bottomright' }).addTo(map)
     let ok = 0,
       failed = 0
-    const link = (href: string, label: string) =>
-      '<a href="' + href + '" target="_blank" rel="noreferrer">' + label + '</a>'
-    const tiles = L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
-      attribution: [
-        link('https://maps.gsi.go.jp/development/ichiran.html', '国土地理院（淡色地図）'),
-        link('https://www.openstreetmap.org/copyright', '© OpenStreetMap contributors'),
-        link('https://geolonia.github.io/japanese-addresses/', 'Geolonia') +
-          ' (' +
-          link('https://creativecommons.org/licenses/by/4.0/', 'CC BY 4.0') +
-          ')',
-        link('https://towers.select/', 'TOWERS.SELECT'),
-        'RE Info 加工',
-      ].join(' · '),
+    const tiles = L.tileLayer(tileUrl, {
+      attribution,
       maxNativeZoom: 18,
       maxZoom: 19,
       updateWhenIdle: true,
@@ -294,8 +412,11 @@ export default function MapView({ filters, listings, selected, onSelect, onDetai
       map.invalidateSize({ pan: false })
     })
     resize.observe(host.current!)
-    map.on('click', () => onSelect(null))
     return () => {
+      const center = map.getCenter()
+      if (!automatic.current?.center.equals(center) || automatic.current.zoom !== map.getZoom()) {
+        camera.current = { lat: center.lat, lng: center.lng, zoom: map.getZoom() - 1 }
+      }
       resize.disconnect()
       tiles.off()
       map.remove()
@@ -303,10 +424,29 @@ export default function MapView({ filters, listings, selected, onSelect, onDetai
     }
   }, [])
   useEffect(() => {
-    fit(mapRef.current!, groups)
-  }, [signature])
+    const map = mapRef.current!
+    const toggled = previousMode.current !== buildingsOnly
+    previousMode.current = buildingsOnly
+    if (toggled && map.getZoom() != null) {
+      const bounds = map.getBounds()
+      if (!groups.length || groups.some((g) => bounds.contains(g.pos))) return
+    }
+    if (camera.current) {
+      const { lat, lng, zoom } = camera.current
+      map.setView([lat, lng], zoom + 1)
+      camera.current = null
+    } else {
+      fit(map, groups)
+      automatic.current = { center: map.getCenter(), zoom: map.getZoom() }
+    }
+  }, [signature, buildingsOnly])
   useEffect(() => {
     const map = mapRef.current!
+    if (adjusting && selectedGroup) {
+      map.setView(selectedGroup.pos, Math.max(map.getZoom(), 18), { animate: false })
+      return
+    }
+    setEditing(undefined)
     if (selectedGroup) {
       const zoom = Math.max(map.getZoom(), 16)
       const offset = Math.max(0, map.getSize().y * 0.21 - 10)
@@ -314,12 +454,18 @@ export default function MapView({ filters, listings, selected, onSelect, onDetai
         animate: false,
       })
     }
-  }, [selected?.id, signature])
+  }, [selected?.id, signature, adjusting])
   useEffect(() => {
     const map = mapRef.current!
+    function click(event: L.LeafletMouseEvent) {
+      if (adjusting) map.panTo(event.latlng, { animate: false })
+      else onSelect(null)
+    }
+    map.on('click', click)
     const layer = L.layerGroup().addTo(map)
     function paint() {
       layer.clearLayers()
+      if (adjusting) return
       for (const { locations, count } of clustersFor(map, groups, selectedGroup)) {
         const g = locations[0]
         const active = g === selectedGroup
@@ -338,7 +484,7 @@ export default function MapView({ filters, listings, selected, onSelect, onDetai
               : g.sale
                 ? 'sale'
                 : 'rent'
-        pin.className = 'pin ' + variant + (!cluster && g.precision === 'block' ? ' approx' : '')
+        pin.className = 'pin ' + variant + (!cluster && !atBuilding(g.point) ? ' approx' : '')
         const title = cluster
           ? t('放大查看', '拡大して表示')
           : g.buildings.size === 1
@@ -370,20 +516,30 @@ export default function MapView({ filters, listings, selected, onSelect, onDetai
     map.on('moveend', paint)
     return () => {
       map.off('moveend', paint)
+      map.off('click', click)
       layer.remove()
     }
-  }, [groups, lang, selectedGroup, onSelect])
+  }, [groups, lang, selectedGroup, onSelect, adjusting])
   return (
     <>
       <div className="map-host" ref={host} />
-      <div className="map-key">
+      <div className="map-key" hidden={adjusting}>
         <b>
           {groups.length} {t('处', '地点')} · {count} {t('组房源', '件')}
         </b>
         {counts.size > 0 && (
           <div className="muted">{Array.from(counts, ([ward, n]) => ward + ' ' + n).join(' · ')}</div>
         )}
-        <div className="muted">{t('最后挂牌价 · 虚线为街区近似位置', '最終掲載価格・破線は概算位置')}</div>
+        <div className="muted">
+          {t('最后挂牌价', '最終掲載価格')}
+          {!!approximate &&
+            t(' · ' + approximate + ' 处近似（虚线）', ' · 概算 ' + approximate + ' 地点（破線）')}
+        </div>
+        {buildingsOnly && !count && (
+          <div className="muted">
+            {t('取消“只看楼栋”可查看近似位置', '「建物のみ」を解除して概算位置を表示')}
+          </div>
+        )}
         {count !== listings.length && (
           <span>
             {listings.length - count}
@@ -413,15 +569,31 @@ export default function MapView({ filters, listings, selected, onSelect, onDetai
           {t('底图加载失败，请检查网络。', '背景地図を読み込めません。接続を確認してください。')}
         </span>
       )}
-      {selectedGroup && selected && (
-        <LocationPopup
-          filters={filters}
-          key={selected.id}
-          group={selectedGroup}
-          selected={selected}
-          onSelect={onSelect}
-          onDetail={onDetail}
+      {adjusting && selected && mapRef.current ? (
+        <PinEditor
+          map={mapRef.current}
+          listing={selected}
+          save={adjust}
+          close={() => setEditing(undefined)}
+          corrected={locate(selected)?.source === 'browser'}
         />
+      ) : (
+        selectedGroup &&
+        selected && (
+          <LocationPopup
+            edit={(l) => {
+              onSelect(l.id)
+              setEditing(l.id)
+            }}
+            filters={filters}
+            key={selected.id}
+            group={selectedGroup}
+            locate={locate}
+            selected={selected}
+            onSelect={onSelect}
+            onDetail={onDetail}
+          />
+        )
       )}
     </>
   )

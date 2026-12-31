@@ -1,4 +1,4 @@
-import { load, type CheerioAPI } from 'cheerio/slim'
+import { load, HtmlLimitError } from './html.ts'
 import type { Candidate, MediaKind, Observation } from './types.ts'
 
 // Work only with text and attributes. Never mount saved HTML or resolve its URLs.
@@ -12,7 +12,13 @@ const heading = 'h1,h2,h3,h4,h5,h6'
 
 function page(html: string) {
   if (typeof html !== 'string' || !html.trim()) invalid()
-  const $ = load(html)
+  let $
+  try {
+    $ = load(html)
+  } catch (error) {
+    if (error instanceof HtmlLimitError) return invalid()
+    throw error
+  }
   $('script,style,template,noscript,iframe,aside,footer,nav').remove()
   const canonical = $('link[rel~="canonical"]')
   const url = canonical.attr('href')?.trim() ?? ''
@@ -46,7 +52,7 @@ function parsePrice(text: string, kind: Candidate['kind']) {
   return Number.isSafeInteger(yen) && yen > 0 ? yen : null
 }
 
-function unitFields($: CheerioAPI) {
+function unitFields($: ReturnType<typeof load>) {
   const fields = new Map<string, string>()
   let section = 'room'
   $(heading + ',tr,dt').each((_, el) => {
@@ -67,7 +73,7 @@ function unitFields($: CheerioAPI) {
   return (...names: string[]) => names.map((name) => fields.get(name)).find(Boolean) ?? ''
 }
 
-function historyByKind($: CheerioAPI, building: string) {
+function historyByKind($: ReturnType<typeof load>, building: string) {
   const groups = { sale: new Map<string, Observation>(), rent: new Map<string, Observation>() }
   let kind: Candidate['kind'] | undefined
   let otherRooms = false

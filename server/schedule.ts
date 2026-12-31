@@ -13,6 +13,7 @@ import {
 import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
+import { reachedDailyStart } from '../src/collection-schedule.ts'
 import { tokyoDay } from './fetch-public.ts'
 import type { Store } from './store.ts'
 const project = resolve(import.meta.dirname, '..')
@@ -20,19 +21,13 @@ const local = join(project, '.local')
 const signal = join(local, 'collect.request')
 const marker = join(local, 'collect.enabled')
 const log = join(local, 'collector.log')
-const hours = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Tokyo',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-})
-export function due(now: Date, last?: string) {
-  return hours.format(now) >= '06:15' && tokyoDay(now) !== last
+export function due(now: Date, last?: string, interrupted = false) {
+  return reachedDailyStart(now) && (tokyoDay(now) !== last || interrupted)
 }
-function start() {
+function start(day: string) {
   const fd = openSync(log, 'a', 0o600)
   try {
-    const child = spawn(process.execPath, [join(project, 'server/collect.ts')], {
+    const child = spawn(process.execPath, [join(project, 'server/collect.ts'), '--scheduled-day=' + day], {
       cwd: project,
       detached: true,
       stdio: ['ignore', fd, fd],
@@ -56,19 +51,16 @@ export function watchDaily(store: Store) {
       const day = tokyoDay(now)
       // A dead worker leaves its lease. Resume the same day's checkpoints,
       // throttled so an unavailable drive cannot cause a restart loop.
-      let resume = false
-      if (now.getTime() >= recovery) {
+      if (reachedDailyStart(now) && (attempted !== day || now.getTime() >= recovery)) {
+        const last = store.lastRun()
+        const resume = last === day && store.interrupted()
+        if (due(now, last, resume) && (attempted !== day || resume) && !store.running()) start(day)
+        attempted = day
         recovery = now.getTime() + 10 * 60 * 1000
-        resume = store.lastRun() === day && store.interrupted()
       }
-      if (!requested && !resume && !due(now, attempted)) return
-      const valid = requested && readFileSync(signal, 'utf8').trim() === day
-      if (valid || resume || due(now, store.lastRun())) {
-        if (!store.running()) start()
-        else console.log(now.toISOString(), 'daily job already running')
-      }
+      // Acknowledge launchd even if it woke late or twice. Its signal never
+      // overrides the Tokyo clock or an already completed run.
       if (requested) unlinkSync(signal)
-      attempted = day
     } catch (error) {
       console.error('daily scheduler', error)
     }
@@ -76,17 +68,21 @@ export function watchDaily(store: Store) {
   check()
   return setInterval(check, 10000).unref()
 }
-if (import.meta.main) {
+async function signalDaily(now: Date) {
+  if (!reachedDailyStart(now)) return
   mkdirSync(local, { recursive: true, mode: 0o700 })
   if (!existsSync(marker)) throw Error('daily collection disabled')
-  const day = tokyoDay()
+  const day = tokyoDay(now)
   writeFileSync(signal + '.part', day, { mode: 0o600 })
   renameSync(signal + '.part', signal)
   for (let i = 0; i < 20 && existsSync(signal); i++) await delay(1000)
   if (existsSync(signal)) {
+    if (readFileSync(signal, 'utf8').trim() !== day) return
     unlinkSync(signal)
+    if (!existsSync(marker) || tokyoDay() !== day) return
     console.log(new Date().toISOString(), 'web offline, starting standalone collector')
     const { run } = await import('./collect.ts')
-    await run()
+    await run(undefined, undefined, false, day)
   } else console.log(new Date().toISOString(), 'schedule acknowledged', day)
 }
+if (import.meta.main) await signalDaily(new Date())

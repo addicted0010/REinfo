@@ -1,4 +1,4 @@
-import { load } from 'cheerio/slim'
+import { load } from '../src/html.ts'
 import type { Candidate, MediaKind } from '../src/types.ts'
 import type { TowerWard } from './sale-source.ts'
 import { rentalFeeYen } from './rental-source.ts'

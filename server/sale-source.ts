@@ -1,4 +1,4 @@
-import { load } from 'cheerio/slim'
+import { load } from '../src/html.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import type { Candidate } from '../src/types.ts'
 import { towerDetails } from '../src/wardGeo.ts'

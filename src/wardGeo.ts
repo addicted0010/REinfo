@@ -8,7 +8,8 @@ import data from '../data/wardGeo.json' with { type: 'json' }
 // Per-ward sources are recorded in the JSON. No per-household data is bundled.
 type Ward = keyof typeof data
 type District = { lat: number; lng: number; precision: 'block'; source: string }
-const districts = new Map<string, District>()
+type Area = { district: string; point: District }
+const districts = new Map<string, Area>()
 const towers = new Map<string, { address: string; floors: number }>()
 const clean = (v: string) => v.normalize('NFKC').replace(/\s+/g, '').toLowerCase()
 const digits = '〇一二三四五六七八九'
@@ -16,7 +17,10 @@ const chome = (s: string) => s.replace(/[一二三四五六七八九](?=丁目)/
 
 for (const [ward, info] of Object.entries(data)) {
   for (const [town, [lat, lng]] of Object.entries(info.centers)) {
-    districts.set(ward + chome(town), { lat, lng, precision: 'block', source: info.source })
+    districts.set(ward + chome(town), {
+      district: ward + town,
+      point: { lat, lng, precision: 'block', source: info.source },
+    })
   }
   for (const [name, [town, floors]] of Object.entries(info.towers)) {
     if (typeof town === 'string' && typeof floors === 'number')
@@ -28,21 +32,29 @@ export function towerDetails(ward: Ward, building: string) {
   return towers.get(ward + clean(building))
 }
 
-export function wardPoint(address: string, building: string): District | undefined {
-  const parts = /^(?:東京都)?(品川区|港区)(.*)$/.exec(clean(address))
+// The first number usually identifies a 丁目, not a street block. Keep the
+// remaining 番 and 号 separate, including for towns without numbered 丁目.
+export function wardAddress(address: string, building: string): (Area & { number: string }) | undefined {
+  const parts = /^(?:〒?\d{3}-?\d{4})?(?:東京都)?(品川区|港区)(.*)$/.exec(clean(address))
   if (!parts) return
   const ward = parts[1] as Ward
-  const place = chome(parts[2])
-  // Never pick a tower based solely on its name when an explicit address disagrees.
+  const place = chome(parts[2]).replace(/[−‐‑‒–—ー]/g, '-')
   if (!place) {
     const tower = towerDetails(ward, building)
-    if (!tower) return
-    return districts.get(chome(tower.address.slice('東京都'.length)))
+    const area = tower && districts.get(chome(tower.address.slice('東京都'.length)))
+    return area && { ...area, number: '' }
   }
-  const [, town, number] = /^([^0-9]+)(\d+)?/.exec(place) ?? []
+  const [, town, chomeNo = '', rest] = /^([^0-9]+)(\d+)?(.*)$/.exec(place) ?? []
   if (!town) return
   const direct = districts.get(ward + town)
-  if (direct) return direct // towns without numbered 丁目, e.g. 麻布永坂町
-  if (!number || !/^(?:$|丁目|番|[-−‐‑–ー])/.test(place.slice(town.length + number.length))) return
-  return districts.get(ward + town + number + '丁目')
+  if (!direct && (!chomeNo || !/^(?:$|丁目|番|-)/.test(rest))) return
+  const area = direct ?? districts.get(ward + town + chomeNo + '丁目')
+  if (!area) return
+  const suffix = direct ? chomeNo + rest : rest.replace(/^(?:丁目|-)/, '')
+  const match = /^([1-9]\d*)(?:(?:番地?|[-の])([1-9]\d*)号?|番地?)?$/.exec(suffix)
+  return { ...area, number: match ? (match[2] ? match[1] + '-' + match[2] : match[1]) : '' }
+}
+
+export function wardPoint(address: string, building: string): District | undefined {
+  return wardAddress(address, building)?.point
 }

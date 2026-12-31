@@ -24,6 +24,7 @@ import {
   ChevronRight,
   TrainFront,
   ListFilter,
+  SlidersHorizontal,
   BookOpen,
   ClipboardList,
   Activity,
@@ -33,7 +34,12 @@ import {
 import { Locale, languages, savedLanguage, useI18n, ageLabel, direction, errors, type Language } from './i18n'
 import { History } from './History'
 import type { Listing, Page, Filter } from './types'
-import { fmt, money, change, last, delta, point, same, mainId, api, exterior } from './utils'
+import { fmt, money, change, last, delta, same, mainId, api, exterior, day } from './utils'
+import { atBuilding, point } from './locations'
+import { useLocations } from './use-locations'
+import { useMapHistory } from './use-map-history'
+import { snapshot } from './map-history'
+import { unitPrice } from './map-prices'
 import { Dialogs, type Modal } from './Dialogs'
 import { groupUnits, perUnit, unitKey } from './units'
 import { CopyNotice, ListingId } from './ListingId'
@@ -87,6 +93,10 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
   const [property, setProperty] = useState<PropertyFilters>(emptyFilters)
   const [query, search] = useState(linkedPage)
   const [filter, choose] = useState<Filter>('all')
+  const [mapKind, setMapKind] = useState<Listing['kind']>()
+  const priceKind = page === 'map' ? mapKind : undefined
+  const [mapFiltersOpen, toggleMapFilters] = useState(false)
+  const [ascending, sortPrices] = useState(false)
   const [ward, setWard] = useState('')
   const [source, setSource] = useState('')
   const [reviewFilter, setReviewFilter] = useState<{ listing: Listing; state: 'pending' | 'confirmed' }>()
@@ -199,6 +209,13 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
     () => (pageId ? records.filter((l) => l.pageId === pageId || l.pageAliases?.includes(pageId)) : records),
     [records, pageId],
   )
+  const isMap = page === 'map'
+  const locations = useLocations(isMap, records)
+  // 3D implies a specific building. Keep 2D inclusive for finding and
+  // correcting uncertain addresses. An explicit choice applies to both maps.
+  const [only, setBuildingsOnly] = useState<boolean>()
+  const buildingsOnly = only ?? !!priceKind
+  const precise = isMap && buildingsOnly ? locations.locate : undefined
   const basicMatches = useMemo(
     () =>
       pageRows
@@ -206,7 +223,9 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
           (l) =>
             (!ward || district(l.address) === ward) &&
             (!source || l.source === source) &&
-            (filter === 'all' || l.kind === filter || (filter === 'watch' && l.watch)) &&
+            (priceKind
+              ? l.kind === priceKind && (filter !== 'watch' || l.watch)
+              : filter === 'all' || l.kind === filter || (filter === 'watch' && l.watch)) &&
             (pageId ||
               !query ||
               same(
@@ -233,24 +252,41 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
             q2 = last(b.history)
           return (q2.end || q2.date).localeCompare(q1.end || q1.date)
         }),
-    [pageRows, pageId, ward, source, filter, query, sort, lang],
+    [pageRows, pageId, ward, source, filter, query, sort, lang, priceKind],
   )
   const stations = useMemo(() => availableStations(basicMatches), [basicMatches])
+  const allMatches = useMemo(() => {
+    const criteria = priceKind && property.maxAge ? { ...property, maxAge: '' } : property
+    return activeFilterCount(criteria)
+      ? basicMatches.filter((l) => matchesProperty(l, criteria))
+      : basicMatches
+  }, [basicMatches, property, priceKind])
   const rawMatches = useMemo(
-    () =>
-      activeFilterCount(property) ? basicMatches.filter((l) => matchesProperty(l, property)) : basicMatches,
-    [basicMatches, property],
+    () => precise ? allMatches.filter((l) => atBuilding(precise(l))) : allMatches,
+    [allMatches, precise],
   )
+  const timeline = useMapHistory(!!priceKind, records, rawMatches, property, allMatches)
   const previewCount = (filters: PropertyFilters) => {
+    const pool = precise ? basicMatches.filter((l) => atBuilding(precise(l))) : basicMatches
+    if (priceKind && timeline.data && timeline.day) {
+      const candidates = pool.filter((l) => matchesProperty(l, filters, timeline.day))
+      return snapshot(candidates, timeline.data, timeline.day).length
+    }
     const seen = new Set<string>()
-    for (const l of basicMatches) if (matchesProperty(l, filters)) seen.add(unitKey(l) + '/' + l.kind)
+    for (const l of pool) if (matchesProperty(l, filters)) seen.add(unitKey(l) + '/' + l.kind)
     return seen.size
   }
-  const filtered = useMemo(() => perUnit(rawMatches, id), [rawMatches, id])
+  const filtered = useMemo(() => {
+    if (!priceKind) return perUnit(rawMatches, id)
+    return timeline.rows.slice().sort((a, b) => {
+      const x = unitPrice(a),
+        y = unitPrice(b)
+      return x && y && ascending ? x - y : y - x
+    })
+  }, [priceKind, timeline.rows, ascending, rawMatches, id])
   const current = filtered.find((x) => x.id === id) || filtered[0]
   const hiddenPage = !!pageId && pageRows.length > 0 && !current
   const pinnedItem = filtered.find((l) => l.id === pinned)
-  const isMap = page === 'map'
   const sidebar = page === 'track' || isMap
   const wanted =
     page === 'track' && (!small || showDetail || modal === 'price' || modal === 'media') ? current : undefined
@@ -304,7 +340,23 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
   useEffect(() => {
     setLimit(chunkSize)
     if (cardsRef.current) cardsRef.current.scrollTop = 0
-  }, [filter, ward, source, query, sort, property])
+  }, [filter, ward, source, query, sort, property, priceKind, ascending, buildingsOnly])
+  useEffect(() => {
+    if (!isMap) {
+      setMapKind(undefined)
+      setBuildingsOnly(undefined)
+    }
+  }, [isMap])
+  function switchMapMode(enable: boolean) {
+    const preferred = filter === 'sale' || filter === 'rent' ? filter : pinnedItem?.kind
+    const initial =
+      preferred ?? (rawMatches.length && !rawMatches.some((l) => l.kind === 'sale') ? 'rent' : 'sale')
+    setMapKind(enable ? initial : undefined)
+    toggleMapFilters(false)
+    const quote = pinnedItem && last(pinnedItem.history)
+    timeline.setDay(enable && quote?.date.length === 10 ? quote.end || quote.date : '')
+    if (!enable) focusMap(null)
+  }
   useEffect(() => {
     if (mainRef.current) mainRef.current.scrollTop = 0
   }, [current?.id, page])
@@ -333,6 +385,9 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
     }
   }
   function visit(l: Listing) {
+    if (priceKind && property.maxAge && !matchesProperty(l, property)) {
+      setProperty({ ...property, maxAge: '' })
+    }
     select(l.id)
     localStorage.setItem('lastListing', l.id)
     pageTo('track')
@@ -349,8 +404,10 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
     resolve((prev) => (prev?.summary.id === l.id ? { summary, data: l } : prev))
   }
   const reset = () => {
+    setBuildingsOnly(isMap ? false : undefined)
     setProperty(emptyFilters)
     choose('all')
+    timeline.setDay('')
     setWard('')
     setSource('')
     search('')
@@ -406,7 +463,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
           className="listing"
           aria-pressed={active}
           onClick={() => {
-            if (isMap && point(l)) {
+            if (isMap && locations.locate(l) && (!priceKind || l.area)) {
               focusMap(l.id)
               select(l.id)
             } else visit(l)
@@ -415,14 +472,14 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
           <div className="row card-tag">
             <span className={'kind ' + l.kind}>{labels[l.kind]}</span>{' '}
             {route.station && <span className="card-station">{route.station + t('站', '駅')}</span>}{' '}
-            {count > 1 ? (
+            {!priceKind && count > 1 ? (
               <span className="unit-tag">
                 {count} {t('份挂牌', '件の掲載')}
               </span>
             ) : l.pending ? (
               <span className="unit-tag ask">{t('待核对', '要確認')}</span>
             ) : null}
-            <span className="date">{q.end || q.date}</span>
+            <span className="date">{priceKind ? day(q) : q.end || q.date}</span>
           </div>
           <strong>
             {l.building} {l.room && '#' + l.room}
@@ -434,7 +491,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
               l.area && l.area + ' ㎡',
               l.direction && direction(l.direction, lang),
               route.walk != null && t('步行 ' + route.walk + ' 分', '徒歩' + route.walk + '分'),
-              ageLabel(l, t),
+              ageLabel(l, t, true, priceKind ? timeline.day : undefined),
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -445,6 +502,13 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
               {t('万', '万円')}
               {l.kind === 'rent' ? '/月' : ''}
             </small>
+            {priceKind && !!l.area && (
+              <small className="map-card-rate">
+                {priceKind === 'sale'
+                  ? fmt(unitPrice(l) / 10000) + t(' 万/㎡', ' 万円/㎡')
+                  : fmt(unitPrice(l), 0) + t(' 日元/㎡·月', ' 円/㎡・月')}
+              </small>
+            )}
             {l.history.length > 1 && (
               <span className={'rate ' + (diff < 0 ? 'down' : diff > 0 ? 'up' : '')}>{delta(diff)}</span>
             )}
@@ -841,15 +905,28 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
       </aside>
       {sidebar && (
         <aside className="collection">
-          <div className="list-head">
+          <div className={'list-head' + (small && priceKind && !mapFiltersOpen ? ' compact-map-head' : '')}>
             <div className="between">
               <div className="row">
                 {menu}
                 <h1>{title[page]}</h1>
               </div>
-              <button className="add icon" title={t('添加房源', '物件を追加')} onClick={() => open('add')}>
-                <Plus size={19} />
-              </button>
+              <div className="row">
+                {small && priceKind && (
+                  <button
+                    className="icon-text map-filter-toggle"
+                    aria-expanded={mapFiltersOpen}
+                    onClick={() => toggleMapFilters(!mapFiltersOpen)}
+                  >
+                    <SlidersHorizontal size={15} />
+                    {mapFiltersOpen ? t('收起', '閉じる') : t('搜索与筛选', '検索・条件')}
+                    {!mapFiltersOpen && (ward || source || query || activeFilterCount(property) > 0) && ' •'}
+                  </button>
+                )}
+                <button className="add icon" title={t('添加房源', '物件を追加')} onClick={() => open('add')}>
+                  <Plus size={19} />
+                </button>
+              </div>
             </div>
             <label className="search">
               <Search size={16} />
@@ -869,18 +946,26 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
               )}
             </label>
             <div className="switch">
-              {(Object.keys(labels) as Filter[]).map((k) => (
-                <button
-                  key={k}
-                  aria-pressed={filter === k}
-                  onClick={() => {
-                    choose(k)
-                    focusMap(null)
-                  }}
-                >
-                  {labels[k]}
-                </button>
-              ))}
+              {(Object.keys(labels) as Filter[])
+                .filter((k) => !priceKind || k !== 'all')
+                .map((k) => (
+                  <button
+                    key={k}
+                    aria-pressed={priceKind && k !== 'watch' ? priceKind === k : filter === k}
+                    onClick={() => {
+                      if (!priceKind) choose(k)
+                      else if (k === 'watch') choose(filter === 'watch' ? priceKind : 'watch')
+                      else if (k === 'sale' || k === 'rent') {
+                        setMapKind(k)
+                        if (filter !== 'watch') choose(k)
+                      }
+                      focusMap(null)
+                    }}
+                  >
+                    {priceKind && k === 'watch' && <Bookmark size={13} />}
+                    {labels[k]}
+                  </button>
+                ))}
             </div>
             <div className="listing-filters">
               <select
@@ -926,23 +1011,36 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
             <div className="list-count between muted">
               <span>
                 {filtered.length} {t('组房源', '件')}{' '}
-                {rawMatches.length > filtered.length && (
-                  <>
-                    · {rawMatches.length} {t('份挂牌', '掲載')}
-                  </>
-                )}
+                {priceKind
+                  ? timeline.day && ' · ' + timeline.day
+                  : rawMatches.length > filtered.length && (
+                      <>
+                        · {rawMatches.length} {t('份挂牌', '掲載')}
+                      </>
+                    )}
               </span>
               <label className="row">
                 <ListFilter size={14} />
-                <select
-                  aria-label={t('排序', '並べ替え')}
-                  value={sort}
-                  onChange={(e) => setSort(e.target.value as typeof sort)}
-                >
-                  <option value="date">{t('最近记录', '新しい順')}</option>
-                  <option value="long">{t('最早记录', '古い順')}</option>
-                  <option value="changes">{t('累计降幅', '値下げ率')}</option>
-                </select>
+                {priceKind ? (
+                  <select
+                    aria-label={t('单价排序', '単価順')}
+                    value={ascending ? 'asc' : 'desc'}
+                    onChange={(e) => sortPrices(e.target.value === 'asc')}
+                  >
+                    <option value="desc">{t('单价从高到低', '単価が高い順')}</option>
+                    <option value="asc">{t('单价从低到高', '単価が安い順')}</option>
+                  </select>
+                ) : (
+                  <select
+                    aria-label={t('排序', '並べ替え')}
+                    value={sort}
+                    onChange={(e) => setSort(e.target.value as typeof sort)}
+                  >
+                    <option value="date">{t('最近记录', '新しい順')}</option>
+                    <option value="long">{t('最早记录', '古い順')}</option>
+                    <option value="changes">{t('累计降幅', '値下げ率')}</option>
+                  </select>
+                )}
               </label>
             </div>
           </div>
@@ -955,7 +1053,7 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
             )}
             {!current && (
               <div className="no-hit">
-                {!loaded
+                {!loaded || (priceKind && !timeline.data && !timeline.error)
                   ? t('读取中…', '読み込み中…')
                   : failed
                     ? t('无法连接 Mac mini', '接続に失敗しました')
@@ -1025,6 +1123,13 @@ function App({ changeLang }: { changeLang: (l: Language) => void }) {
             )
           ) : isMap ? (
             <MapView
+              locations={locations}
+              buildingsOnly={buildingsOnly}
+              setBuildingsOnly={setBuildingsOnly}
+              priceKind={priceKind}
+              candidates={rawMatches}
+              timeline={timeline}
+              switchMode={switchMapMode}
               filters={property}
               listings={filtered}
               selected={pinnedItem}

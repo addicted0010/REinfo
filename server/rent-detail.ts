@@ -1,4 +1,4 @@
-import { load } from 'cheerio/slim'
+import { load } from '../src/html.ts'
 import type { Details } from './model.ts'
 import { validImage, type ImageSource } from './suumo.ts'
 import { roomNumber } from './room-number.ts'

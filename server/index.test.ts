@@ -22,7 +22,7 @@ const home = {
 async function start(t: TestContext, catalog?: unknown[]) {
   const dir = mkdtempSync(join(tmpdir(), 'reinfo-api-'))
   const db = join(dir, 'db')
-  const options = { dataDir: dir, catalogDir: dir, dist: dir }
+  const options = { dataDir: dir, catalogDir: dir, dist: dir, referenceDir: dir }
   if (catalog) writeFileSync(join(dir, 'homes.json'), JSON.stringify(catalog))
   let server = app(options)
   let origin = ''
@@ -82,6 +82,42 @@ test('catalog is additive across restarts, does not erase watches or infer sales
   assert.equal(after.length, 1)
   assert.equal(after[0].watch, true)
   assert.deepEqual(after[0].history, [...home.history, later])
+})
+
+test('optional local map references load independently and only from known indexes', async (t) => {
+  const { dir, call } = await start(t)
+  const path = '/api/map-references'
+  const registry = { 品川区大崎一丁目: { 架空ハイツ: ['2-3', 2] } }
+  const towers = { 港区三田一丁目: { 架空タワー: [35.65, 139.74] } }
+  writeFileSync(join(dir, 'other.json'), '{"unrelated":true}')
+  assert.deepEqual(await call(path), { registry: {}, towers: {}, vicinity: {}, pins: {} })
+  writeFileSync(join(dir, 'registryGeo.json'), JSON.stringify(registry))
+  assert.deepEqual(await call(path), { registry, towers: {}, vicinity: {}, pins: {} })
+  writeFileSync(join(dir, 'towerGeo.json'), JSON.stringify(towers))
+  assert.deepEqual(await call(path), { registry, towers, vicinity: {}, pins: {} })
+  const vicinity = { '品川区大崎一丁目/架空ハイツ': { number: '2-3', kind: 'candidate' } }
+  writeFileSync(join(dir, 'nearbyGeo.json'), JSON.stringify(vicinity))
+  assert.deepEqual(await call(path), { registry, towers, vicinity, pins: {} })
+  const pins = { '品川区大崎一丁目/架空ハイツ': { provider: 'OSM', number: '2-3' } }
+  writeFileSync(join(dir, 'propertyPins.json'), JSON.stringify(pins))
+  assert.deepEqual(await call(path + '?file=other.json'), { registry, towers, vicinity, pins })
+})
+
+test('map history returns all quotes by listing and date while the summary stays compact', async (t) => {
+  const { request, call } = await start(t)
+  const path = '/api/map-history'
+  assert.deepEqual(await call(path), {})
+  const first = { date: '2020-02-29', yen: 62000000 }
+  const last = { date: '2022-01-01', end: '2022-01-05', yen: 57000000 }
+  const rent = { ...home, id: 'b-rent', kind: 'rent', history: [{ date: '2022-03', yen: 240000 }] }
+  await call('/api/import', 'POST', [{ ...home, history: [last, ...home.history, first] }, rent])
+  const response = await request(path, { headers: { 'Accept-Encoding': 'gzip' } })
+  assert.equal(response.headers.get('content-encoding'), 'gzip')
+  assert.deepEqual(await response.json(), {
+    [home.id]: [first, ...home.history, last],
+    [rent.id]: rent.history,
+  })
+  assert.deepEqual((await call<Listing[]>('/api/summary'))[0].history, [first, last])
 })
 
 test('manual observations support backfill and retries while conflicting dates remain untouched', async (t) => {

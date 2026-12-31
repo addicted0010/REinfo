@@ -39,11 +39,18 @@ function fixture(t: TestContext) {
   })
   return { root, store, db }
 }
-test('Tokyo date, trigger at 06:15 JST and once per day', () => {
+test('Tokyo daily start waits until 08:00 JST and resumes only an interrupted run', () => {
   assert.equal(tokyoDay(new Date('2024-12-31T15:00:00Z')), day)
-  assert.equal(due(new Date('2024-12-31T21:14:59Z')), false)
-  assert.equal(due(new Date('2024-12-31T21:15:00Z')), true)
+  assert.equal(due(new Date('2024-12-31T21:15:00Z')), false)
+  assert.equal(due(new Date('2024-12-31T22:59:59Z')), false)
+  assert.equal(due(new Date('2024-12-31T22:59:59Z'), day, true), false)
+  const start = new Date('2024-12-31T23:00:00Z')
+  assert.equal(due(start), true)
+  assert.equal(due(start, '2024-12-31'), true)
+  assert.equal(due(start, day), false)
+  assert.equal(due(start, day, true), true)
   assert.equal(due(new Date('2025-01-01T14:59:00Z'), day), false)
+  assert.equal(due(new Date('2025-01-01T15:00:00Z'), day), false)
 })
 test('SUUMO rent groups use a stable ID on later pages and omit the management fee', () => {
   const { rows, total, skipped } = rent()

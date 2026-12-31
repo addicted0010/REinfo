@@ -1,5 +1,5 @@
-import { conflicts } from './match-score.ts'
-import type { HomeInfo, Snapshot } from './match-terms.ts'
+import { conflicts, sameBuilding } from './match-score.ts'
+import type { HomeInfo } from './match-terms.ts'
 
 // Independent same-site evidence is evaluated before portals can share a unit.
 // Keep unknown floors out of inferred groups, even with a matching price.
@@ -36,9 +36,8 @@ export function inconsistent(a: HomeInfo, b: HomeInfo) {
   )
 }
 
-// For the price-based shortcut compare the complete published numeric
-// address, not just its shared prefix. The caller has ruled out known
-// conflicts, including a different wing, room, direction or balcony area.
+// The same building is only the first step. Floor and area must be known
+// and exact, and explicit room numbers must agree.
 export function sameSuumoSpecs(a: HomeInfo, b: HomeInfo) {
   const x = a.p,
     y = b.p
@@ -46,30 +45,19 @@ export function sameSuumoSpecs(a: HomeInfo, b: HomeInfo) {
     a.details.source === 'SUUMO' &&
     b.details.source === 'SUUMO' &&
     a.details.kind === b.details.kind &&
-    !!x.building &&
-    x.building === y.building &&
-    !!x.ward &&
-    x.ward === y.ward &&
-    !!x.town &&
-    x.town === y.town &&
-    x.numbers.length > 0 &&
-    x.numbers.length === y.numbers.length &&
-    x.numbers.every((n, i) => n === y.numbers[i]) &&
+    sameBuilding(x, y) &&
     x.floor != null &&
     x.floor === y.floor &&
     x.area != null &&
     x.area === y.area &&
-    !!x.layout &&
-    x.layout === y.layout &&
-    (x.floors == null || y.floors == null || x.floors === y.floors) &&
-    (!a.details.built || !b.details.built || a.details.built === b.details.built)
+    (!x.room || !y.room || x.room === y.room)
   )
 }
 
 // Only infer an identity if every ad in this connected set agrees with
-// every other ad. An unknown facing must not pick whichever of two
-// conflicting neighbours happens to sort first.
-export function completeExactGroups(edges: [string, string][]) {
+// every other ad. An ad without a plan or room number must not bridge
+// two mirror units or competing room numbers.
+export function exactGroupDecisions(edges: [string, string][], mirrors: Set<string>, checking: Set<string>) {
   const adjacent = new Map<string, Set<string>>()
   for (const [a, b] of edges) {
     if (!adjacent.has(a)) adjacent.set(a, new Set())
@@ -77,7 +65,7 @@ export function completeExactGroups(edges: [string, string][]) {
     adjacent.get(a)!.add(b)
     adjacent.get(b)!.add(a)
   }
-  const safe = new Set<string>()
+  const decisions = new Map<string, 'exactListing' | 'mirrorPeer' | 'checkingMirror' | 'ambiguous'>()
   for (const start of adjacent.keys()) {
     const group = new Set([start])
     let degree = 0
@@ -87,9 +75,19 @@ export function completeExactGroups(edges: [string, string][]) {
       degree += neighbours.size
       adjacent.delete(id)
     }
-    if (degree === group.size * (group.size - 1)) for (const id of group) safe.add(id)
+    // Keep every supporting quote while the worker checks a missing edge.
+    // Otherwise a repriced third ad could lose its original evidence day.
+    const reason =
+      degree === group.size * (group.size - 1)
+        ? 'exactListing'
+        : [...group].some((id) => mirrors.has(id))
+          ? 'mirrorPeer'
+          : [...group].some((id) => checking.has(id))
+            ? 'checkingMirror'
+            : 'ambiguous'
+    for (const id of group) decisions.set(id, reason)
   }
-  return safe
+  return decisions
 }
 
 // This signature only opens a comparison. Room/floor evidence remains necessary
@@ -100,7 +98,7 @@ export function saleSignature(a: HomeInfo, b: HomeInfo) {
     b.details.kind === 'sale' &&
     a.details.source === 'SUUMO' &&
     b.details.source === 'SUUMO' &&
-    !!(a.p.ward && b.p.ward && a.p.town && b.p.town && a.p.numbers.length && b.p.numbers.length) &&
+    sameBuilding(a.p, b.p) &&
     a.p.area != null &&
     a.p.area === b.p.area &&
     !!a.p.layout &&
@@ -109,20 +107,6 @@ export function saleSignature(a: HomeInfo, b: HomeInfo) {
     a.details.balconyArea === b.details.balconyArea &&
     !!a.details.built &&
     a.details.built === b.details.built
-  )
-}
-
-// A second day counts only if all four published amounts are observed,
-// positive and unchanged on both ads. Missing fees cannot support a merge.
-export function repeatedLease(today: Snapshot, previous?: Snapshot) {
-  if (!previous || today.rent !== previous.rent || today.rent !== previous.otherRent) return false
-  return (['management', 'deposit', 'keyMoney'] as const).every(
-    (k) =>
-      today[k] != null &&
-      today[k] > 0 &&
-      today[k] === today[`${k}B`] &&
-      today[k] === previous[k] &&
-      today[k] === previous[`${k}B`],
   )
 }
 
@@ -160,7 +144,6 @@ export function siteEvidence(
     has('address') &&
     !!a.p.ward &&
     !!b.p.ward
-  const clear = unique && known && !has('planConflict') && !has('feeConflict') && !has('priceConflict')
   const fees = ['management', 'deposit', 'keyMoney'].filter(has).length
   const lease =
     x.source === 'SUUMO' &&
@@ -170,16 +153,7 @@ export function siteEvidence(
     !has('feeConflict') &&
     fees >= 2 &&
     (age || has('builtMonth') || has('direction'))
-  // The independent visual path can also handle incomplete addresses.
-  const rentalProof =
-    lease &&
-    !Number.isInteger(a.p.area) &&
-    (has('specificPlan') ||
-      has('photo2') ||
-      (has('photo1') && route && fees === 3) ||
-      (cohort && route && age && (x.ageYears ?? 0) > 1 && has('repeatLease') && has('planSupport')))
-  return {
-    automatic: clear && ((sale && has('direction')) || rentalProof),
-    suggest: sale || (lease && unique && (route || has('direction') || fees === 3)),
-  }
+  // Incomplete records may still be suggested for review. Neither photos
+  // nor ancillary lease terms can establish SUUMO identity.
+  return sale || (lease && unique && (route || has('direction') || fees === 3))
 }

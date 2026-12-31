@@ -12,8 +12,8 @@ export function savedLanguage(): Language {
 }
 export const Locale = createContext<Language>('zh')
 export type Text = (zh: string, ja: string) => string
-export function ageLabel(home: Listing, t: Text, withTitle = true) {
-  const age = propertyAge(home)
+export function ageLabel(home: Listing, t: Text, withTitle = true, asOf?: string) {
+  const age = propertyAge(home, asOf)
   if (age == null) return ''
   if (age === 0) return t('未满 1 年', withTitle ? '築1年未満' : '1年未満')
   const prefix = withTitle ? t('楼龄 ', '築') : ''
